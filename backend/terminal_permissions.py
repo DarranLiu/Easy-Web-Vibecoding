@@ -9,6 +9,9 @@ CODEX_APPROVALS = {"on-request": "按需确认", "never": "无需确认"}
 CODEX_SANDBOXES = {"read-only": "只读沙盒", "workspace-write": "工作目录可写", "danger-full-access": "完全访问（无沙盒）"}
 CLAUDE_MODES = {"default": "常规确认", "acceptEdits": "自动接受编辑", "plan": "计划模式",
                 "auto": "自动判断（原生安全审查）", "dontAsk": "无需确认（未授权操作自动拒绝）", "bypassPermissions": "跳过权限检查（高风险）"}
+ANTIGRAVITY_MODES = {"default": "常规确认", "accept-edits": "自动接受编辑", "plan": "计划模式",
+                     "auto": "自动判断", "bypassPermissions": "跳过权限检查（高风险）"}
+ANTIGRAVITY_SANDBOXES = {"default": "常规环境", "sandbox": "终端限制沙盒"}
 
 
 class PermissionError(ValueError):
@@ -18,10 +21,14 @@ class PermissionError(ValueError):
 def validate(agent, choice):
     if not isinstance(choice, dict):
         raise PermissionError("权限设置无效")
-    expected = {"approval", "sandbox"} if agent == "codex" else {"mode"}
-    if agent not in {"codex", "claude"} or set(choice) != expected:
+    expected = ({"approval", "sandbox"} if agent == "codex"
+                else {"mode", "sandbox"} if agent == "antigravity"
+                else {"mode"})
+    if agent not in {"codex", "claude", "antigravity"} or set(choice) != expected:
         raise PermissionError("此工具不支持该权限设置")
-    allowed = {"approval": CODEX_APPROVALS, "sandbox": CODEX_SANDBOXES} if agent == "codex" else {"mode": CLAUDE_MODES}
+    allowed = ({"approval": CODEX_APPROVALS, "sandbox": CODEX_SANDBOXES} if agent == "codex"
+               else {"mode": ANTIGRAVITY_MODES, "sandbox": ANTIGRAVITY_SANDBOXES} if agent == "antigravity"
+               else {"mode": CLAUDE_MODES})
     if any(not isinstance(value, str) or value not in allowed[key] for key, value in choice.items()):
         raise PermissionError("不支持的权限选项")
     return dict(choice)
@@ -39,10 +46,18 @@ def rewrite(record, choice):
     args, output, index = record.get("args", []), [], 0
     if agent == "claude" and choice["mode"] == "bypassPermissions" and ("--restricted" in args or os.geteuid() == 0):
         raise PermissionError("此 Claude 启动环境不允许跳过权限检查，旧程序未退出")
-    values = restart._COMMON_VALUES | (restart._CODEX_VALUES if agent == "codex" else set())
-    remove_values = {"--sandbox", "-s", "--ask-for-approval", "-a"} if agent == "codex" else {"--permission-mode"}
+    values = restart._COMMON_VALUES | (
+        restart._CODEX_VALUES if agent == "codex"
+        else restart._ANTIGRAVITY_VALUES if agent == "antigravity"
+        else set()
+    )
+    remove_values = ({"--sandbox", "-s", "--ask-for-approval", "-a"} if agent == "codex"
+                     else {"--mode"} if agent == "antigravity"
+                     else {"--permission-mode"})
     remove_flags = ({"--yolo", "--dangerously-bypass-approvals-and-sandbox", "--full-auto", "--approve-for-me", "--not-so-yolo"}
-                    if agent == "codex" else {"--dangerously-skip-permissions", "--allow-dangerously-skip-permissions"})
+                    if agent == "codex"
+                    else {"--dangerously-skip-permissions", "--sandbox"} if agent == "antigravity"
+                    else {"--dangerously-skip-permissions", "--allow-dangerously-skip-permissions"})
     while index < len(args):
         arg = args[index]
         if arg == "--":
@@ -64,20 +79,34 @@ def rewrite(record, choice):
         index += count
     # Put overrides before a literal prompt delimiter, never inside prompt text.
     offset = output.index("--") if "--" in output else len(output)
-    flags = (["--sandbox", choice["sandbox"], "--ask-for-approval", choice["approval"]] if agent == "codex"
-             else ["--permission-mode", choice["mode"]])
+    if agent == "codex":
+        flags = ["--sandbox", choice["sandbox"], "--ask-for-approval", choice["approval"]]
+    elif agent == "antigravity":
+        flags = (["--dangerously-skip-permissions"] if choice["mode"] == "bypassPermissions"
+                 else ["--mode", choice["mode"]] if choice["mode"] != "default" else [])
+        if choice["sandbox"] == "sandbox":
+            flags.append("--sandbox")
+    else:
+        flags = ["--permission-mode", choice["mode"]]
     output[offset:offset] = flags
     return {**record, "args": output}
 
 
 def current(record):
     agent, args = record.get("agent"), record.get("args", [])
-    result = {}
-    values = {"--sandbox": "sandbox", "-s": "sandbox", "--ask-for-approval": "approval", "-a": "approval"} if agent == "codex" else {"--permission-mode": "mode"}
+    result = {"mode": "default", "sandbox": "default"} if agent == "antigravity" else {}
+    values = ({"--sandbox": "sandbox", "-s": "sandbox", "--ask-for-approval": "approval", "-a": "approval"}
+              if agent == "codex"
+              else {"--mode": "mode"} if agent == "antigravity"
+              else {"--permission-mode": "mode"})
     index = 0
     # Skip unrelated option values so a model name cannot become a permission flag.
     from backend import terminal_restart as restart
-    known = restart._COMMON_VALUES | (restart._CODEX_VALUES if agent == "codex" else set())
+    known = restart._COMMON_VALUES | (
+        restart._CODEX_VALUES if agent == "codex"
+        else restart._ANTIGRAVITY_VALUES if agent == "antigravity"
+        else set()
+    )
     while index < len(args):
         arg = args[index]
         if arg == "--":
@@ -93,11 +122,17 @@ def current(record):
             key, _, val = value.partition("=")
             if key.strip() in {"approval_policy", "sandbox_mode"}:
                 result[{"approval_policy": "approval", "sandbox_mode": "sandbox"}[key.strip()]] = val.strip().strip("\"'")
-        if agent == "claude" and name == "--dangerously-skip-permissions":
+        if agent in {"claude", "antigravity"} and name == "--dangerously-skip-permissions":
             result["mode"] = "bypassPermissions"
+        if agent == "antigravity" and name == "--sandbox":
+            result["sandbox"] = "sandbox"
         index += count
     if agent == "claude" and record.get("permission_mode"):
         result["mode"] = "default" if record["permission_mode"] == "manual" else record["permission_mode"]
+    if agent == "antigravity":
+        parts = [ANTIGRAVITY_MODES.get(result.get("mode"), "原生自定义配置"),
+                 ANTIGRAVITY_SANDBOXES.get(result.get("sandbox"), "原生自定义配置")]
+        return {"values": result, "label": " · ".join(parts), "source": "launch-arguments"}
     labels = {**CODEX_APPROVALS, **CODEX_SANDBOXES, **CLAUDE_MODES, "manual": "常规确认", "auto": "自动判断"}
     return {"values": result, "label": " · ".join(labels.get(value, "原生自定义配置") for value in result.values()) or "由原生配置决定（未确认）",
             "source": "native-hook" if agent == "claude" and record.get("permission_mode") else "launch-arguments"}
@@ -107,8 +142,10 @@ def supported(help_text, value):
     return bool(re.search(r"(?<![\w-])" + re.escape(value) + r"(?![\w-])", help_text))
 
 
-def option_help(help_text, key):
-    flag = {"approval": "--ask-for-approval", "sandbox": "--sandbox", "mode": "--permission-mode"}[key]
+def option_help(help_text, key, agent=None):
+    flag = "--mode" if agent == "antigravity" and key == "mode" else {
+        "approval": "--ask-for-approval", "sandbox": "--sandbox", "mode": "--permission-mode"
+    }[key]
     lines, active, found = [], False, False
     for line in help_text.splitlines():
         if re.match(r"\s*(?:-[a-zA-Z],\s+)?--[\w-]+(?:\s|=|$)", line):
@@ -120,11 +157,20 @@ def option_help(help_text, key):
 
 
 def check_values(agent, choice, help_text):
-    if any(not supported_value(help_text, key, value) for key, value in choice.items()):
+    if any(not supported_value(help_text, key, value, agent=agent) for key, value in choice.items()):
         raise PermissionError("当前安装版本未声明支持此权限模式，旧程序未退出")
 
 
-def supported_value(help_text, key, value):
+def supported_value(help_text, key, value, agent=None):
+    if agent == "antigravity":
+        if key == "sandbox":
+            return value in ANTIGRAVITY_SANDBOXES and supported(help_text, "--sandbox")
+        if key == "mode":
+            if value == "default":
+                return supported(help_text, "--mode")
+            if value == "bypassPermissions":
+                return supported(help_text, "--dangerously-skip-permissions")
+            return supported(option_help(help_text, "mode", agent="antigravity"), value)
     block = option_help(help_text, key)
     # New Claude help calls the documented default/manual alias "manual".
     return supported(block, value) or key == "mode" and value == "default" and supported(block, "manual")
@@ -152,9 +198,11 @@ def inspect(sid, tab):
     except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
         raise restart.RestartError("无法确认安装版本的权限选项，未修改终端") from exc
     help_text = checked["help"]
-    groups = {"approval": CODEX_APPROVALS, "sandbox": CODEX_SANDBOXES} if agent == "codex" else {"mode": CLAUDE_MODES}
+    groups = ({"approval": CODEX_APPROVALS, "sandbox": CODEX_SANDBOXES} if agent == "codex"
+              else {"mode": ANTIGRAVITY_MODES, "sandbox": ANTIGRAVITY_SANDBOXES} if agent == "antigravity"
+              else {"mode": CLAUDE_MODES})
     view["options"] = {key: [{"value": value, "label": label} for value, label in choices.items()
-                              if supported_value(help_text, key, value)] for key, choices in groups.items()}
+                              if supported_value(help_text, key, value, agent=agent)] for key, choices in groups.items()}
     if any(not choices for choices in view["options"].values()):
         view.update(ready=False, reason="当前安装版本未提供可验证的权限选项")
     return view

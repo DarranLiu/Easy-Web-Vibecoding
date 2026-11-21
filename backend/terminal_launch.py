@@ -8,15 +8,17 @@ import sys
 import tempfile
 
 
-AGENTS = ("codex", "claude", "opencode")
-DIRECTORY_ENV = ("HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
-                 "XDG_STATE_HOME", "OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG", "OPENCODE_TUI_CONFIG")
+AGENTS = ("codex", "claude", "opencode", "antigravity")
+DIRECTORY_ENV = ("HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "ANTIGRAVITY_CLI_HOME", "XDG_CONFIG_HOME",
+                 "XDG_DATA_HOME", "XDG_STATE_HOME", "OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG", "OPENCODE_TUI_CONFIG")
 _VALUE_OPTIONS = {
     "-c", "--config", "--enable", "--disable", "-m", "--model", "-p", "--profile",
     "-i", "--image", "-C", "--cd", "--add-dir", "-s", "--sandbox", "-a", "--ask-for-approval",
     "--remote-auth-token-env", "--agent", "--settings", "--session-id", "--log-level",
     "--hostname", "--port", "--sock", "--listen", "--code-mode-host", "-r", "--resume",
-    "--session", "--prompt", "--replay-limit", "--permission-mode",
+    "--session", "--prompt", "--replay-limit", "--permission-mode", "--conversation",
+    "--mode", "--effort", "--project", "--log-file", "--prompt-interactive",
+    "--input-format", "--output-format", "--json-schema", "--print-timeout",
 }
 
 
@@ -68,12 +70,17 @@ def guarded_arguments(agent, args, env):
         arg == "--attach" or arg.startswith("--attach=") for arg in active_options
     )):
         raise AttachmentBlocked("Attaching an existing OpenCode server is disabled in web terminals.")
+    if agent == "antigravity" and (commands and commands[0] == "remote-control" or any(
+        arg == "--remote-control" or arg.startswith("--remote-control=") for arg in active_options
+    )):
+        raise AttachmentBlocked("Antigravity remote-control daemon attachment is disabled in web terminals.")
     return list(args)
 
 
-def _write_launcher(directory, agent):
+def _write_launcher(directory, name, target_agent=None):
     from backend import config
-    path = directory / agent
+    agent = target_agent or name
+    path = directory / name
     update_root = shlex.quote(str(config.AGENT_UPDATE_DIR.absolute()))
     configured = getattr(config, agent.upper() + "_BIN", "bash")
     search = os.pathsep.join(p for p in os.environ.get("PATH", os.defpath).split(os.pathsep) if p != str(directory))
@@ -84,7 +91,7 @@ def _write_launcher(directory, agent):
     if path.is_file() and not path.is_symlink() and path.read_text() == content:
         path.chmod(0o700)
         return
-    fd, temporary = tempfile.mkstemp(prefix="." + agent + "-", dir=directory)
+    fd, temporary = tempfile.mkstemp(prefix="." + name + "-", dir=directory)
     try:
         with os.fdopen(fd, "w") as stream:
             stream.write(content)
@@ -132,6 +139,7 @@ def session_environment(use_updates=True):
     directory.chmod(0o700)
     for agent in AGENTS:
         _write_launcher(directory, agent)
+    _write_launcher(directory, "agy", target_agent="antigravity")
     shell_init = _write_shell_init(directory)
     # Use the service's current PATH, not tmux's long-lived global environment.
     original_path = os.environ.get("PATH", os.defpath)
@@ -165,11 +173,9 @@ def session_environment(use_updates=True):
             binary = shutil.which(binary, path=path) or ""
         # Keep the installer's stable path: resolving its symlink would pin a release.
         base = os.path.abspath(binary) if binary else ""
+        available = bool(base and os.path.isfile(base) and os.access(base, os.X_OK))
         env["CC_WEB_BASE_" + agent.upper()] = base
         env["CC_WEB_SHARED_" + agent.upper()] = base
-        # Optional tools must not prevent an unrelated agent or a plain shell
-        # from starting. Their own launcher still rejects missing executables.
-        available = base and os.path.isfile(base) and os.access(base, os.X_OK)
         env["CC_WEB_REAL_" + agent.upper()] = agent_updates.selected_binary(agent, base) if use_updates and available else base
     bash = shutil.which("bash", path=path)
     if bash:
@@ -183,6 +189,8 @@ def shell_setup():
     for agent in AGENTS:
         parts.append(f'_cc_web_{agent}() {{ command "$CC_WEB_AGENT_BIN/{agent}" "$@"; }}')
         parts.append(f"alias {agent}=_cc_web_{agent}")
+    parts.append('_cc_web_agy() { command "$CC_WEB_AGENT_BIN/antigravity" "$@"; }')
+    parts.append("alias agy=_cc_web_agy")
     return "; ".join(parts)
 
 
@@ -212,6 +220,8 @@ def shell_bootstrap(sid, environment):
 
 def main():
     agent = sys.argv[1] if len(sys.argv) > 1 else ""
+    if agent == "agy":
+        agent = "antigravity"
     if agent not in (*AGENTS, "bash"):
         print("Unknown web terminal agent", file=sys.stderr)
         return 64
@@ -230,10 +240,12 @@ def main():
     binary = os.environ.get("CC_WEB_REAL_" + agent.upper(), "")
     guard = os.environ.get("CC_WEB_AGENT_BIN", "")
     launcher = Path(guard) / agent
+    alias_launcher = Path(guard) / "agy" if agent == "antigravity" else None
     if not binary or not os.path.isfile(binary) or not os.access(binary, os.X_OK):
         print(f"{agent} is unavailable; web terminals will not fall back to another executable.", file=sys.stderr)
         return 127
-    if guard and launcher.exists() and os.path.samefile(binary, launcher):
+    if guard and ((launcher.exists() and os.path.samefile(binary, launcher))
+                  or (alias_launcher and alias_launcher.exists() and os.path.samefile(binary, alias_launcher))):
         print("Web launcher refuses to use itself as the native executable.", file=sys.stderr)
         return 127
     if agent in AGENTS and plan_args is None:
@@ -250,10 +262,12 @@ def main():
     if agent in AGENTS and "/releases/" in binary and os.environ.get("CC_WEB_AGENT_UPDATE_DIR"):
         os.environ["DISABLE_AUTOUPDATER"] = "1"
         os.environ["OPENCODE_DISABLE_AUTOUPDATE"] = "true"
+        os.environ["AGY_CLI_DISABLE_AUTO_UPDATE"] = "1"
     if not binary or not os.path.isfile(binary) or not os.access(binary, os.X_OK):
         print(f"{agent} is unavailable; web terminals will not fall back to another executable.", file=sys.stderr)
         return 127
-    if guard and launcher.exists() and os.path.samefile(binary, launcher):
+    if guard and ((launcher.exists() and os.path.samefile(binary, launcher))
+                  or (alias_launcher and alias_launcher.exists() and os.path.samefile(binary, alias_launcher))):
         print("Web launcher refuses to use itself as the native executable.", file=sys.stderr)
         return 127
     if agent == "bash":

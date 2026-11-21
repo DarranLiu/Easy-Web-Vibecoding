@@ -7,7 +7,7 @@
   const refresh = document.getElementById("permissions-refresh");
   const note = document.getElementById("permissions-note");
   let target = null, preview = null, generation = 0, loading = false, submitting = false;
-  const supported = tab => tab && ["codex", "claude", "opencode"].includes(tab.resumeAgent || tab.type);
+  const supported = tab => tab && ["codex", "claude", "antigravity", "opencode"].includes(tab.resumeAgent || tab.type);
   const valid = () => target && active === target.pane && panes.includes(target.pane) && target.pane.gen === target.gen && target.pane.tab?.id === target.id;
   function sync() {
     button.disabled = !supported(active?.tab) || restartRequests.has(active.tab.id);
@@ -27,6 +27,7 @@
     note.classList.toggle("warning", highRisk);
     note.textContent = highRisk ? "高风险：程序可在系统用户权限内执行操作。请仅用于可信任务；组织策略仍可能限制此模式。" :
       preview?.agent === "codex" ? "仅更改此会话的审批和沙盒模式；原有额外目录授权保留。无需确认不等于解除沙盒。" :
+      preview?.agent === "antigravity" ? "仅更改此会话的执行模式与终端沙盒（--mode / --sandbox），不修改全局规则或项目配置。" :
       "仅更改此会话的权限模式；不会改写项目规则、用户设置或组织策略。首次启用某些模式仍可能需要原生确认。";
   }
   async function load() {

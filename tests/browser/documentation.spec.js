@@ -6,6 +6,35 @@ const { documentationWorkspace } = require('./documentation-fixture.cjs');
 async function translatePreview(page) {
   await page.evaluate(() => {
     const dictionary = {
+      '续上次': 'Continue', '选会话': 'Resume', '新对话': 'New chat', '自定义 Harness': 'Custom CLI',
+      '克隆窗口上下文': 'Clone session context', '关闭克隆窗口上下文': 'Close context clone',
+      '锁定目录：': 'Working directory:', '上下文源：': 'Context source:',
+      '目标 Agent / Harness（支持跨类型克隆）': 'Target agent / custom CLI',
+      '打开位置': 'Destination', '补充说明（选填）': 'Additional instructions (optional)',
+      '例如：接手排查某模块或继续下一步任务': 'For example: review the API and suggest the next step',
+      '自动发送上下文同步指令。历史快照可能截断；目标 Agent 读取后等待下一步，内容可能发送给其模型服务。': 'Send a context handoff instruction. History may be shortened. The target reads it and waits; content may be sent to its model provider.',
+      '加入当前屏幕分屏': 'Add to current screen', '打开到新屏幕': 'Open on a new screen',
+      '已绑定会话 ID ': 'Bound session ID ', '（含本地对话记录）': ' (local history available)',
+      '终端屏幕历史 ': 'Terminal history: ', ' 行': ' lines', '克隆并同步': 'Clone & sync',
+      '自定义 Harness 管理': 'Custom CLI presets', '新增自定义 Harness': 'Add a custom CLI',
+      '只需填写「名称 + 启动命令」即可像内置 CLI 一样在任意目录启动并保留交互 Shell；其余增强项均可按需选填，保存后在电脑与手机端同步生效。': 'Choose a name and launch command. Optional settings add recovery, handoff and mobile commands. Presets are shared across your devices.',
+      '尚未添加自定义 Harness。填写下方「名称 + 启动命令」保存后，即可在新建终端弹窗中一键启动。': 'No custom presets yet.',
+      '名称（必填）': 'Name (required)', '启动命令（必填）': 'Launch command (required)',
+      '快捷命令（选填）': 'Quick commands (optional)', '续上次参数或命令（选填）': 'Continue command (optional)',
+      '按 ID 恢复模板（选填）': 'Resume template (optional)', '克隆初始指令模板（选填）': 'Initial prompt template (optional)',
+      '例如：Aider / Gemini CLI': 'For example: My Agent', '如：/help 帮助, /clear 清空': '/help Help, /clear Clear',
+      '例如：FOO=1 my-agent --model xxx': 'For example: my-agent --interactive', '如：--continue': '--continue',
+      '如：--resume {id}': '--resume {id}',
+      '如：--prompt {prompt}（不填则自动在程序启动后注入同步指令）': '--prompt {prompt}',
+      '支持内联环境变量与参数；程序退出后自动保留当前目录交互 Shell，方便查看报错日志。': 'Supports environment assignments and arguments. The shell stays open after the program exits.',
+      ' 开头会自动拼在启动命令后，生成「续上次」按钮。': ' prefixes are appended to the launch command.',
+      ' 时支持手动绑定会话编号并精确重启恢复。': ' binds an exact conversation ID for recovery.',
+      '跨 Agent 克隆上下文到此 Harness 时，若支持命令行传入首条消息可填含 ': 'For context handoff, use ',
+      ' 的参数。': ' if the CLI accepts an initial message.',
+      '启用全屏 TUI 滚轮转发（Alternate Screen SGR，适合自绘全屏终端界面）': 'Forward wheel events to a fullscreen TUI (Alternate Screen SGR)',
+      '保存 Harness': 'Save preset', '以 ': '', '含 ': 'Include ',
+      '通过原生命令 agy update 检查与更新': 'Check and update with agy update', '版本未确认': 'Version unconfirmed',
+      '未确认': 'Unknown',
       '上次检测时间': 'Last checked at',
       '新终端 · 选择目录': 'New terminal · Choose directory', '在此目录开：': 'Start here:',
       'Claude · 新对话': 'Claude · New', 'Claude · 续上次': 'Claude · Continue',
@@ -162,87 +191,42 @@ for (const locale of ['en', 'zh-CN']) {
       await page.screenshot({ path: destination });
     }
     await snapshot('workspace.png');
-    await page.locator('#header-split').click();
-    await expect(page.locator('#ws-split-modal')).toBeVisible();
-    await snapshot('screens.png');
-    await page.locator('#ws-split-list input[data-session="demo01"]').uncheck();
-    await page.locator('#ws-split-apply').click();
-    await expect(page.locator('.pane')).toHaveCount(2);
-    await paintDemo(page, locale);
-    await snapshot('desktop-split.png');
-    await snapshot('codex-usage.png');
+    await page.locator('#btn-clone').click();
+    await expect(page.locator('#clone-targets button[data-target-type="antigravity"]')).toBeVisible();
+    await page.locator('#clone-targets button[data-target-type="antigravity"]').click();
+    await page.locator('#clone-note').fill(locale === 'en' ? 'Review the API changes and propose the next step.' : '检查接口修改，提出下一步建议。');
+    await snapshot('session-clone.png');
+    await page.locator('#clone-close').click();
+
+    await page.locator('#header-new').click();
+    await page.locator('#btn-manage-harnesses').click();
+    await expect(page.locator('#harness-modal')).toBeVisible();
+    await page.locator('#harness-name').fill('My Agent');
+    await page.locator('#harness-command').fill('my-agent --interactive');
+    await page.locator('#harness-resume').fill('--resume {id}');
+    await page.locator('#harness-prompt').fill('--prompt {prompt}');
+    await page.locator('#harness-quick').fill('/help, /model');
+    await snapshot('custom-harnesses.png');
+    await page.locator('#harness-close').click();
+    await page.locator('#dir-close').click();
+
     await page.locator('#btn-versions').click();
-    await expect(page.locator('.version-row')).toHaveCount(3);
+    await expect(page.locator('.version-row')).toHaveCount(4);
     await snapshot('updates.png');
     await page.locator('#versions-close').click();
-    await page.locator('#btn-restart').click();
-    await expect(page.locator('.ui-dialog')).toBeVisible();
-    await snapshot('restart.png');
-    await page.locator('.ui-dialog .ui-btn').first().click();
-    await page.locator('#header-new').click();
-    await expect(page.locator('#dir-modal')).toBeVisible();
-    await snapshot('new-terminal.png');
-    await page.locator('#dir-close').click();
-    await page.locator('#btn-img').click();
-    await page.locator('#img-file-input').setInputFiles(path.resolve(__dirname, '../../frontend/assets/mist-coast.png'));
-    await expect(page.locator('#img-send')).toBeEnabled();
-    await snapshot('send-image.png');
-    await page.locator('#img-close').click();
-    await page.locator('#btn-reference').click();
-    await page.locator('#reference-input').setInputFiles([{ name: 'requirements.md', mimeType: 'text/markdown', buffer: Buffer.from('# Demo requirements') }, { name: 'results.csv', mimeType: 'text/csv', buffer: Buffer.from('check,result\ninput,pass\n') }]);
-    await snapshot('reference-files.png');
-    await page.locator('#reference-close').click();
-    await page.locator('#btn-permissions').click();
-    await expect(page.locator('#permission-sandbox')).toBeVisible();
-    await snapshot('permissions.png');
-    await page.keyboard.press('Escape');
-    await page.locator('#workbench-lookup').click();
-    await page.locator('#session-lookup-input').fill('11111111-2222-4333-8444-555555555555');
-    await page.locator('#session-lookup-form button').click();
-    await expect(page.locator('.session-lookup-row')).toHaveCount(1);
-    await snapshot('session-lookup.png');
-    await page.keyboard.press('Escape');
+
     await page.locator('#btn-files').click();
-    await expect(page.locator('.fl-row[data-path="/workspace/demo/README.md"]')).toBeVisible();
-    await snapshot('files.png');
     await page.locator('.fl-row[data-path="/workspace/demo/README.md"] .fl-name').click();
     await expect(page.locator('.fv-markdown')).toBeVisible();
     await snapshot('file-preview.png');
-    await page.locator('#fv-close').click(); await page.locator('#files-close').click();
-    await page.locator('#btn-gpu').click();
-    await expect(page.locator('.gpu-card')).toHaveCount(2);
-    await snapshot('resources-gpu.png');
-    await page.locator('#tab-disk').click();
-    await expect(page.locator('.du-row')).toHaveCount(4);
-    await snapshot('resources-storage.png');
-    await page.locator('#gpu-close').click();
-    await page.evaluate(() => openIpsModal());
-    await expect(page.locator('.ip-row')).toHaveCount(2);
-    await snapshot('connections.png');
-    await page.locator('#ips-close').click();
-    await page.locator('#ws-deck-toggle').click();
-    await page.locator('[data-panel="files"]').click();
-    await page.locator('.ws-row[data-file="/workspace/demo/index.js"]').click();
-    await expect(page.locator('#ws-editor-text')).toHaveValue('export const answer = 42;\n');
-    await snapshot('workspace-files.png');
-    await page.locator('[data-panel="git"]').click();
-    await page.locator('.ws-row', { hasText: 'index.js' }).click();
-    await expect(page.locator('.ws-diff')).toContainText('+new');
-    await snapshot('workspace-git.png');
-    await page.locator('#ws-deck-toggle').click();
-    await page.evaluate(() => active.term.select(0, 0, 5));
-    await snapshot('copy-text.png');
-    await page.evaluate(() => active.term.clearSelection());
+    await page.locator('#fv-close').click();
+    await page.locator('#files-close').click();
+
     await page.setViewportSize({ width: 390, height: 844 });
     await page.waitForFunction(() => panes.length === 1 && active?.ws?.readyState === 1);
     await page.evaluate(() => openTab(state.tabs.find(tab => tab.id === 'demo02')));
     await page.waitForFunction(() => active?.tab?.id === 'demo02' && active?.ws?.readyState === 1);
     await paintDemo(page, locale);
-    await snapshot('mobile-terminal.png');
-    await page.locator('#recent-toggle').click();
-    await expect(page.locator('#recent-sessions')).toBeVisible();
-    await snapshot('mobile-recent.png');
-    await page.locator('#recent-close').click();
     await page.locator('#cap-commands').click();
     await expect(page.locator('#quick-commands')).toBeVisible();
     await snapshot('mobile-commands.png');

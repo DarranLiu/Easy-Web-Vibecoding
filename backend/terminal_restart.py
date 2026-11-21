@@ -95,6 +95,9 @@ def _record(sid, tab, pane, foreground):
         elif agent == "opencode":
             from backend import opencode_sessions
             record = opencode_sessions.refresh(sid, record)
+        elif agent == "antigravity":
+            from backend import antigravity_sessions
+            record = antigravity_sessions.refresh(sid, record)
     elif not record:
         raise RestartError("此终端没有已记录的原生会话")
     elif sessions.same_process(record):
@@ -119,11 +122,13 @@ _COMMON_VALUES = {"--model", "-m", "--add-dir", "--profile", "--agent", "--setti
                   "--system-prompt-snapshot", "--advisor"}
 _CODEX_VALUES = {"--config", "-c", "--enable", "--disable", "--local-provider", "-p", "--sandbox", "-s",
                  "--ask-for-approval", "-a", "--image", "-i"}
+_ANTIGRAVITY_VALUES = {"--mode", "--project", "--log-file"}
 _BOOLEAN = {"--no-daemon", "--no-alt-screen", "--oss", "--approve-for-me", "--not-so-yolo", "--yolo", "--full-auto", "--search", "--strict-config",
             "--dangerously-bypass-approvals-and-sandbox", "--dangerously-bypass-hook-trust",
             "--dangerously-skip-permissions", "--allow-dangerously-skip-permissions", "--strict-mcp-config",
             "--chrome", "--no-chrome", "--ide", "--bare", "--safe-mode", "--restricted", "--verbose",
-            "--ax-screen-reader", "--disable-slash-commands", "--brief", "--exclude-dynamic-system-prompt-sections"}
+            "--ax-screen-reader", "--disable-slash-commands", "--brief", "--exclude-dynamic-system-prompt-sections",
+            "--sandbox", "--remote-agent"}
 
 
 def resume_arguments(record):
@@ -158,7 +163,11 @@ def resume_arguments(record):
         if not identifier:
             raise RestartError("尚未记录 OpenCode 当前对话编号")
         return [*result, "--session", identifier, "--port", "0", "--hostname", "127.0.0.1"]
-    values = _COMMON_VALUES | (_CODEX_VALUES if agent == "codex" else set())
+    values = _COMMON_VALUES | (
+        _CODEX_VALUES if agent == "codex"
+        else _ANTIGRAVITY_VALUES if agent == "antigravity"
+        else set()
+    )
     result = []
     index = 0
     while index < len(args):
@@ -170,8 +179,14 @@ def resume_arguments(record):
             # Positional commands/session IDs/prompts must never be re-sent.
             index += 1
             continue
-        remove_values = {"-C", "--cd"} if agent == "codex" else {"--resume", "-r", "--session-id", "--from-pr"}
-        remove_flags = {"--last", "--all", "--include-non-interactive", "--worktree", "--no-daemon", "--no-alt-screen"} if agent == "codex" else {"--continue", "-c", "--fork-session", "--worktree", "-w", "--tmux"}
+        remove_values = ({"-C", "--cd"} if agent == "codex"
+                         else {"--conversation", "--prompt-interactive", "-i", "--input-format",
+                               "--output-format", "--json-schema", "--print-timeout"} if agent == "antigravity"
+                         else {"--resume", "-r", "--session-id", "--from-pr"})
+        remove_flags = ({"--last", "--all", "--include-non-interactive", "--worktree", "--no-daemon", "--no-alt-screen"}
+                        if agent == "codex"
+                        else {"--continue", "-c", "--new-project", "--remote-control"} if agent == "antigravity"
+                        else {"--continue", "-c", "--fork-session", "--worktree", "-w", "--tmux"})
         if name in remove_values:
             index += 1 if "=" in arg else 2
             continue
@@ -201,6 +216,8 @@ def resume_arguments(record):
         # A transcript's original provider may predate the current launch config.
         # Keep actual launch overrides; never force routing from old session metadata.
         return ["resume", identifier, *result, "-C", record["cwd"]]
+    if agent == "antigravity":
+        return [*result, "--conversation", identifier]
     return [*result, "--resume", identifier]
 
 
@@ -246,6 +263,8 @@ def _inspect(sid, tab):
         return {"ready": False, "canBind": bool(foreground), "reason": "此旧窗口尚未记录会话 ID，需要先绑定原会话", "agent": "claude"}
     if record["agent"] == "opencode" and not record.get("hook_seen") and not record.get("bound"):
         return {"ready": False, "canBind": bool(foreground), "reason": "此旧窗口尚未记录 OpenCode 当前对话，请先绑定会话编号", "agent": "opencode"}
+    if record["agent"] == "antigravity" and not record.get("identity_seen") and not record.get("bound"):
+        return {"ready": False, "canBind": bool(foreground), "reason": "尚未识别到此 Antigravity 的可恢复会话（发送首条消息后自动记录，或先绑定会话编号）", "agent": "antigravity"}
     if record["agent"] == "opencode" and not record.get("session_id"):
         raise RestartError("OpenCode 当前停在主页或未选择对话，不会恢复另一个旧对话")
     if record["agent"] == "opencode" and foreground and record.get("hook_seen"):
@@ -272,8 +291,21 @@ def bind(sid, tab, identifier):
     identifier = sessions.native_id(record["agent"], identifier)
     if not identifier:
         raise RestartError("请输入完整、有效的原生会话编号", 400)
-    if not foreground or record["agent"] not in {"claude", "opencode"} or record.get("hook_seen"):
+    if not foreground or record["agent"] not in {"claude", "opencode", "antigravity"} or record.get("hook_seen") or record.get("identity_seen"):
         raise RestartError("此窗口不需要手动绑定，或前台状态已改变")
+    if record["agent"] == "antigravity":
+        from backend import antigravity_sessions
+        tpath = str(antigravity_sessions.transcript_path(record["home"], identifier))
+        candidate = {**record, "session_id": identifier, "transcript": tpath}
+        if not antigravity_sessions.exists(candidate, check_cwd=True):
+            raise RestartError("会话编号与此窗口的本地记录、工作目录不匹配", 400)
+        with sessions.lock(sid):
+            latest = sessions.load(sid)
+            if latest.get("run") != record["run"] or not sessions.same_process(record):
+                raise RestartError("窗口状态已经改变，请重新确认")
+            latest.update(session_id=identifier, transcript=tpath, bound=True)
+            sessions.remember(sid, latest)
+        return _inspect(sid, tab)
     if record["agent"] == "opencode":
         candidate = {**record, "session_id": identifier}
         if not sessions.transcript_exists(candidate):
@@ -454,15 +486,17 @@ def _restart_locked(sid, tab, body):
     overrides.update(record.get("environment", {}))
     overrides.update(CC_WEB_SESSION_ID=sid)
     overrides["CC_WEB_REAL_" + agent.upper()] = checked_binary["path"]
-    if agent in {"codex", "claude"}:
-        overrides["CODEX_HOME" if agent == "codex" else "CLAUDE_CONFIG_DIR"] = record["home"]
+    if agent in {"codex", "claude", "antigravity"}:
+        env_key = "CODEX_HOME" if agent == "codex" else "ANTIGRAVITY_CLI_HOME" if agent == "antigravity" else "CLAUDE_CONFIG_DIR"
+        overrides[env_key] = record["home"]
     bootstrap = terminal_launch.shell_bootstrap(sid, {**overrides,
         "CC_WEB_REAL_" + agent.upper(): binary})
     if preview["expected"] != _expected(sid, pane, record):
         raise RestartError("窗口状态已经改变，请重试")
     tracked_children = [sessions.process(pid) for pid in sessions.descendants(record["pid"])] if preview["running"] else []
     native = sessions.process(record["pid"])
-    tracked_children = [item for item in tracked_children if item and (item["comm"] == agent or
+    agent_comms = {agent, "agy"} if agent == "antigravity" else {agent}
+    tracked_children = [item for item in tracked_children if item and (item["comm"] in agent_comms or
                         native and item["pgid"] == native["pgid"] and item["tty"] == native["tty"])]
     operation = {"requestId": request_id, "started": time.time(), "sessionId": record["session_id"], "permissions": choice}
     sessions.save(sid, operation, suffix=".operation.json")
@@ -500,6 +534,11 @@ def _restart_locked(sid, tab, body):
                 if agent == "codex":
                     identity = sessions.codex_conversation(record)
                     if not identity or identity.get("session_id") != record["session_id"]:
+                        raise RestartError("原会话已改变，已取消继续发送退出操作")
+                elif agent == "antigravity":
+                    from backend import antigravity_sessions
+                    identity = antigravity_sessions.discover(record)
+                    if identity is not None and identity.get("session_id") != record["session_id"]:
                         raise RestartError("原会话已改变，已取消继续发送退出操作")
                 tmux_mgr.exit_copy_mode(tmux_mgr.session_name(sid))
                 _send(pane, "C-c")
@@ -548,6 +587,9 @@ def _restart_locked(sid, tab, body):
             elif agent == "opencode":
                 from backend import opencode_sessions
                 latest = opencode_sessions.refresh(sid, latest)
+            elif agent == "antigravity":
+                from backend import antigravity_sessions
+                latest = antigravity_sessions.refresh(sid, latest)
             return latest.get("session_id") == record["session_id"] and sessions.transcript_exists(latest)
 
         background = bool(body.get("backgroundRestore") and not preview["running"])
@@ -617,7 +659,7 @@ def snapshot_existing():
                             sessions.remember(sid, latest)
                     counts["identified"] += 1
                     terminal_continuity.observe(sid, record)
-                elif record["agent"] in {"claude", "opencode"} and not record.get("hook_seen"):
+                elif record["agent"] in {"claude", "opencode", "antigravity"} and not record.get("hook_seen") and not record.get("identity_seen"):
                     counts["needs_binding"] += 1
                 else:
                     counts["unavailable"] += 1

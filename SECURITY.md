@@ -29,6 +29,8 @@ After login, the browser receives a server-signed session proof instead of the m
 - The terminal inherits all file, process, and SSH permissions of the service account.
 - Directory allowlists constrain file APIs, but commands entered in a terminal can still do anything allowed to the service account.
 - Source-IP records are an auditing aid, not a firewall.
+- Custom CLI presets execute shell commands with the service account's permissions. Syntax validation is not a sandbox; presets are shared by authenticated operators and should not contain embedded credentials.
+- Context handoff creates a new conversation and can send private transcript content to the target agent's configured provider. Review the source and target before enabling automatic synchronization.
 
 ## Privacy-sensitive data
 
@@ -40,6 +42,7 @@ After login, the browser receives a server-signed session proof instead of the m
 - File paths are normalized with real-path containment checks. File creation and uploads do not follow the final symbolic link; rename and delete operate on an in-root link itself rather than its target.
 - Uvicorn access logging is disabled by default so file API query strings do not record absolute paths. Configure reverse-proxy logs the same way.
 - Pasted images are saved unchanged under `.cc-web-images/` with directory mode `0700` and file mode `0600`. Embedded metadata such as EXIF is not stripped automatically.
+- Reference uploads, custom launch presets, and clone snapshots remain on the server. Clone snapshots use mode `0600`, are not automatically deleted, and may contain prompts, paths and tool output. Do not publish `.cc-web-uploads/`, `.cc-web-clones/`, or preset/state files. Private permissions are not encryption or per-user isolation.
 
 ## Report a vulnerability
 

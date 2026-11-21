@@ -26,16 +26,18 @@
   <link rel="icon" href="/app-icon.svg?v=1" type="image/svg+xml" />
   <link rel="manifest" href="/manifest.webmanifest?v=1" />
   <link rel="stylesheet" href="/vendor/xterm.min.css" />
-  <link rel="stylesheet" href="/style.css?v=121" />
-  <link rel="stylesheet" href="/permissions.css?v=100" />
-  <link rel="stylesheet" href="/recovery.css?v=102" />
-  <link rel="stylesheet" href="/glass.css?v=99" />
-  <link rel="stylesheet" href="/workspace.css?v=131" />
-  <link rel="stylesheet" href="/session-lookup.css?v=114" />
-  <link rel="stylesheet" href="/appearance.css?v=94" />
-  <link rel="stylesheet" href="/file-preview.css?v=112" />
-  <link rel="stylesheet" href="/workspace-design.css?v=132" />
-  <link rel="stylesheet" href="/workbench.css?v=134" />
+  <link rel="stylesheet" href="/style.css?v=137" />
+  <link rel="stylesheet" href="/permissions.css?v=137" />
+  <link rel="stylesheet" href="/recovery.css?v=137" />
+  <link rel="stylesheet" href="/glass.css?v=137" />
+  <link rel="stylesheet" href="/workspace.css?v=137" />
+  <link rel="stylesheet" href="/session-lookup.css?v=137" />
+  <link rel="stylesheet" href="/appearance.css?v=137" />
+  <link rel="stylesheet" href="/file-preview.css?v=137" />
+  <link rel="stylesheet" href="/workspace-design.css?v=137" />
+  <link rel="stylesheet" href="/workbench.css?v=137" />
+  <link rel="stylesheet" href="/harnesses.css?v=137" />
+  <link rel="stylesheet" href="/session-clone.css?v=137" />
 </head>
 <body>
   <div id="app">
@@ -134,7 +136,7 @@
         <div class="empty-inner">
           <div class="empty-mark" aria-hidden="true"><span class="app-mark"><i></i><i></i><i></i><i></i></span></div>
           <h1>暂无活动终端</h1>
-          <p>Claude、Codex、OpenCode 与 Shell 会话</p>
+          <p>Claude、Codex、Antigravity、OpenCode 与 Shell 会话</p>
           <button id="empty-new" class="new-btn lg">＋ 新终端</button>
         </div>
       </section>
@@ -156,6 +158,7 @@
           <button id="btn-select" class="hdr-btn" title="切换选择模式" aria-label="选择模式">▣</button>
           <button id="btn-copy" class="hdr-btn" title="复制；长按复制全部历史" aria-label="复制">⧉</button>
           <button id="btn-copy-session-id" class="hdr-btn" title="复制会话 ID" aria-label="复制会话 ID" disabled><span data-icon="Fingerprint"></span></button>
+          <button id="btn-clone" class="hdr-btn" title="克隆上下文到新窗口（支持跨 Agent）" aria-label="克隆上下文到新窗口" disabled><span data-icon="CopyPlus"></span></button>
           <button id="btn-img" class="hdr-btn" title="发送图片" aria-label="发送图片">⌁</button>
           <button id="btn-reference" class="hdr-btn" title="上传参考文件" aria-label="上传参考文件"><span data-icon="Paperclip"></span></button>
           <span class="command-divider" aria-hidden="true"></span>
@@ -238,13 +241,27 @@
         <div class="cur" id="dir-current"></div>
         <div id="mode-row" class="mode-row hidden">
           <span class="mode-hint">在此目录开：</span>
-          <div class="mode-btns">
-            <button class="mode-btn" data-type="claude" data-mode="new">Claude · 新对话</button>
-            <button class="mode-btn" data-type="claude" data-mode="continue">Claude · 续上次</button>
-            <button class="mode-btn" data-type="claude" data-mode="resume">Claude · 选会话</button>
-            <button class="mode-btn" id="mode-codex" data-type="codex" data-mode="new">Codex</button>
-            <button class="mode-btn" id="mode-opencode" data-type="opencode" data-mode="new">OpenCode</button>
-            <button class="mode-btn" data-type="shell" data-mode="new">普通终端</button>
+          <div class="mode-btns" role="group" aria-label="选择要启动的终端类型">
+            <div class="mode-group" data-agent="claude">
+              <button class="mode-btn" data-type="claude" data-mode="new">Claude · 新对话</button>
+              <button class="mode-btn mode-sub" data-type="claude" data-mode="continue" aria-label="Claude · 续上次">续上次</button>
+              <button class="mode-btn mode-sub" data-type="claude" data-mode="resume" aria-label="Claude · 选会话">选会话</button>
+            </div>
+            <div class="mode-group" data-agent="antigravity">
+              <button class="mode-btn" id="mode-antigravity" data-type="antigravity" data-mode="new">Antigravity · 新对话</button>
+              <button class="mode-btn mode-sub" data-type="antigravity" data-mode="continue" aria-label="Antigravity · 续上次">续上次</button>
+            </div>
+            <div class="mode-group" data-agent="codex">
+              <button class="mode-btn" id="mode-codex" data-type="codex" data-mode="new">Codex</button>
+            </div>
+            <div class="mode-group" data-agent="opencode">
+              <button class="mode-btn" id="mode-opencode" data-type="opencode" data-mode="new">OpenCode</button>
+            </div>
+            <div class="mode-group" data-agent="shell">
+              <button class="mode-btn" data-type="shell" data-mode="new">普通终端</button>
+            </div>
+            <div id="custom-mode-groups"></div>
+            <button type="button" id="btn-manage-harnesses" class="btn-sm" title="添加或管理自定义 Harness 启动方式">＋ 自定义 Harness</button>
           </div>
         </div>
       </div>
@@ -409,19 +426,21 @@
   <script src="/vendor/xterm.min.js"></script>
   <script src="/vendor/addon-fit.min.js"></script>
   <script src="/vendor/lucide.min.js?v=1.49.0"></script>
-  <script src="/app.js?v=136"></script>
+  <script src="/app.js?v=137"></script>
   <script src="/vendor/markdown-it.min.js?v=15.0.3"></script>
   <script src="/vendor/papaparse.min.js?v=5.7.0"></script>
   <script src="/vendor/purify.min.js?v=3.4.17"></script>
-  <script src="/file-preview.js?v=112"></script>
-  <script src="/recovery.js?v=102"></script>
-  <script src="/permissions.js?v=100"></script>
-  <script src="/updates.js?v=103"></script>
-  <script src="/appearance.js?v=94"></script>
-  <script src="/native-input.js?v=136"></script>
-  <script src="/unread.js?v=130"></script>
-  <script src="/workspace.js?v=135"></script>
-  <script src="/session-lookup.js?v=115"></script>
-  <script src="/workbench.js?v=133"></script>
+  <script src="/file-preview.js?v=137"></script>
+  <script src="/recovery.js?v=137"></script>
+  <script src="/permissions.js?v=137"></script>
+  <script src="/updates.js?v=137"></script>
+  <script src="/appearance.js?v=137"></script>
+  <script src="/native-input.js?v=137"></script>
+  <script src="/unread.js?v=137"></script>
+  <script src="/workspace.js?v=137"></script>
+  <script src="/session-lookup.js?v=137"></script>
+  <script src="/harnesses.js?v=137"></script>
+  <script src="/session-clone.js?v=137"></script>
+  <script src="/workbench.js?v=137"></script>
 </body>
 </html>

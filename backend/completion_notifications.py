@@ -65,12 +65,17 @@ def collect():
     for tab in store.list_tabs():
         sid = tab["id"]
         record = agent_sessions.load(sid)
-        if not record.get("run") or record.get("agent") not in {"codex", "claude"}:
+        if not record.get("run") or record.get("agent") not in {"codex", "claude", "antigravity"}:
             continue
         try:
             with workspaces.connection() as db:
                 if record.get("agent") == "codex":
                     _codex(db, sid, record)
+                elif record.get("agent") == "antigravity":
+                    from backend import antigravity_sessions
+                    antigravity_sessions.collect_completions(
+                        db, sid, record, agent_activity._started(record), _record, CHUNK
+                    )
                 elif record.get("agent") == "claude":
                     value = record.get("last_completion") or record.get("activity", {})
                     if value.get("event") == "Stop" and value.get("run") == record["run"]:

@@ -7,7 +7,7 @@ import sqlite3
 import time
 import uuid
 
-from backend import agent_sessions as sessions, store, terminal_launch, tmux_mgr
+from backend import agent_sessions as sessions, custom_harnesses, store, terminal_launch, tmux_mgr
 from backend import terminal_recovery as recovery, terminal_restart as restart
 
 MAX_CONTEXTS = 64
@@ -16,7 +16,11 @@ PENDING_MESSAGE = "窗口已启动，原会话尚未确认加载。请在终端�
 
 
 def identifier(value):
-    if not isinstance(value, str) or not (sessions.SID_RE.fullmatch(value.strip()) or sessions.native_id("opencode", value.strip())):
+    if not isinstance(value, str) or not (
+        sessions.SID_RE.fullmatch(value.strip())
+        or sessions.native_id("opencode", value.strip())
+        or custom_harnesses.valid_session_id(value.strip())
+    ):
         raise restart.RestartError("请输入完整的窗口 ID 或原生会话 ID", 400)
     value = value.strip()
     return sessions.conversation_id(value) or value
@@ -38,7 +42,8 @@ def _contexts(records):
     env = {key: os.environ[key] for key in terminal_launch.DIRECTORY_ENV if key in os.environ}
     defaults = {"codex": Path(env.get("CODEX_HOME") or base / ".codex"),
                 "claude": Path(env.get("CLAUDE_CONFIG_DIR") or base / ".claude"),
-                "opencode": Path(env.get("XDG_DATA_HOME") or base / ".local/share") / "opencode"}
+                "opencode": Path(env.get("XDG_DATA_HOME") or base / ".local/share") / "opencode",
+                "antigravity": Path(env.get("ANTIGRAVITY_CLI_HOME") or base / ".gemini/antigravity-cli")}
     found = {}
     sources = [(agent, home, env) for agent, home in defaults.items()]
     sources.extend((r.get("agent"), r.get("home"), r.get("environment", {})) for r in records)
@@ -87,6 +92,22 @@ def _file_cwd(path, context, native):
 
 def _history(context, native, resolve):
     home, agent = Path(context["home"]), context["agent"]
+    if agent == "antigravity":
+        from backend import antigravity_sessions
+        try:
+            items, _ = antigravity_sessions.scan_history(home, identifier=native, limit=MAX_MATCHES + 1)
+        except RuntimeError as exc:
+            raise restart.RestartError(str(exc)) from exc
+        result = []
+        for item in items:
+            workspaces = [w for w in (_allowed(raw, resolve) for raw in item.get("workspaces", [])) if w]
+            if not workspaces:
+                continue
+            clean = {k: v for k, v in item.items() if k != "workspaces"}
+            result.append({**clean, "cwd": workspaces[0]})
+            if len(result) > MAX_MATCHES:
+                raise restart.RestartError("同一 ID 对应过多本地记录，不能唯一确认")
+        return result
     if agent == "opencode":
         dbpath = home / "opencode.db"
         if not recovery._regular(dbpath, home):
@@ -169,14 +190,27 @@ def _window(tab, record, live, native_query, pending=None):
                     raise restart.RestartError("此对话正在其他窗口运行，不能重复启动")
             except (restart.RestartError, terminal_launch.AttachmentBlocked) as exc:
                 action, reason = "blocked", str(exc)
+        elif custom_harnesses.is_custom(agent):
+            harness = custom_harnesses.resolve_for_tab(tab)
+            bound_id = custom_harnesses.valid_session_id(tab.get("customSessionId"))
+            if not harness:
+                action, reason = "blocked", "未找到该自定义 Harness 的启动配置"
+            elif native_query:
+                if bound_id != native_query or not harness.get("resumeTemplate"):
+                    action, reason = "blocked", "此自定义窗口未配置匹配的按 ID 恢复模板"
+                elif live:
+                    action = "attach"
+            elif live:
+                action, reason = "blocked", "当前前台不是原对话，不能自动恢复"
         elif agent != "shell":
             action, reason = "blocked", "旧窗口缺少可验证的程序类型，不能自动启动；请先确认原会话"
         elif live:
             action, reason = "blocked", "当前前台不是原对话，不能自动恢复"
-    fingerprint = [tab, record.get("run"), record.get("session_id"), record.get("pid"), record.get("start"),
+    custom_native = custom_harnesses.valid_session_id(tab.get("customSessionId")) if custom_harnesses.is_custom(agent) else None
+    fingerprint = [tab, record.get("run"), record.get("session_id") or custom_native, record.get("pid"), record.get("start"),
                    live, action, pending.get("session_id") if pending else None, preview.get("expected") if preview else None]
     return {"key": "window_" + sid, "expected": recovery._digest(fingerprint), "id": sid,
-            "nativeId": pending["session_id"] if pending else record.get("session_id"), "agent": agent, "cwd": record.get("cwd") or tab["cwd"],
+            "nativeId": pending["session_id"] if pending else (record.get("session_id") or custom_native), "agent": agent, "cwd": record.get("cwd") or tab["cwd"],
             "name": tab.get("name") or tab.get("title") or sid, "action": action, "reason": reason,
             "resumePending": bool(pending),
             "_tab": tab, "_record": record, "_preview_expected": preview.get("expected") if preview else None}
@@ -201,11 +235,17 @@ def _lookup(value, resolve):
             if not live.get(tab["id"]) and sessions.transcript_exists(saved):
                 record = saved
         native = sessions.native_id(record.get("agent"), query)
-        if tab != direct and (direct or not native or (pending or record).get("session_id") != native or record.get("ambiguous")):
+        custom_match = (
+            not direct
+            and custom_harnesses.is_custom(tab.get("type"))
+            and record.get("agent") not in terminal_launch.AGENTS
+            and custom_harnesses.valid_session_id(tab.get("customSessionId")) == query
+        )
+        if tab != direct and not custom_match and (direct or not native or (pending or record).get("session_id") != native or record.get("ambiguous")):
             continue
         if not _allowed(tab.get("cwd"), resolve) or not _allowed(record.get("cwd") or tab.get("cwd"), resolve):
             continue
-        match = _window(tab, record, tab["id"] in live, None if direct else native, pending)
+        match = _window(tab, record, tab["id"] in live, query if custom_match else (None if direct else native), pending)
         if _allowed(match["cwd"], resolve):
             matches.append(match)
     if matches or direct:
@@ -249,6 +289,11 @@ def copy_identity(sid, tab, resolve):
                 pane = restart._existing_pane(sid)
                 foreground = restart._foreground(pane) if pane else None
                 if tab.get("type") == "shell" and record.get("agent") not in terminal_launch.AGENTS and not foreground:
+                    return {"id": sid, "value": tmux_mgr.session_name(sid), "kind": "window", "state": "running" if pane else "stopped"}
+                if custom_harnesses.is_custom(tab.get("type")) and record.get("agent") not in terminal_launch.AGENTS and not foreground:
+                    bound_id = custom_harnesses.valid_session_id(tab.get("customSessionId"))
+                    if bound_id:
+                        return {"id": sid, "value": bound_id, "kind": "native", "agent": tab["type"], "state": "running" if pane else "stopped"}
                     return {"id": sid, "value": tmux_mgr.session_name(sid), "kind": "window", "state": "running" if pane else "stopped"}
                 preview = restart._inspect(sid, tab)
                 if not preview.get("ready"):
@@ -306,14 +351,15 @@ def open_session(body, resolve, start_shell):
                 record = {**context, "cwd": selected["cwd"], "run": uuid.uuid4().hex, "pid": 0, "start": "",
                     "session_id": selected["nativeId"], "transcript": candidate["transcript"],
                     "args": {"codex": ["--sandbox", "workspace-write", "--ask-for-approval", "on-request"],
-                             "claude": ["--permission-mode", "default"], "opencode": []}[selected["agent"]],
+                             "claude": ["--permission-mode", "default"], "opencode": [],
+                             "antigravity": []}[selected["agent"]],
                     "bound": True, "history_bound": True, "ambiguous": False, "bound_at": time.time()}
                 terminal_launch.guarded_arguments(record["agent"], restart.resume_arguments(record), {})
                 sessions.remember(sid, record)
                 store.add_tab(tab)
             sid = tab["id"]
             with sessions.lock(sid, "operation", blocking=False):
-                if selected["agent"] == "shell":
+                if selected["agent"] == "shell" or custom_harnesses.is_custom(selected["agent"]):
                     return start_shell(sid)
                 if selected["agent"] not in terminal_launch.AGENTS:
                     raise restart.RestartError("程序类型无法确认，不能自动启动")

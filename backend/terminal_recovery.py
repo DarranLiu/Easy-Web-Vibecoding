@@ -35,8 +35,9 @@ def _context(sid, tab):
     environment.update(record.get("environment", {}))
     base = Path(environment.get("HOME") or base)
     default = {"codex": base / ".codex", "claude": base / ".claude",
-               "opencode": Path(environment.get("XDG_DATA_HOME") or base / ".local/share") / "opencode"}
-    key = {"codex": "CODEX_HOME", "claude": "CLAUDE_CONFIG_DIR"}.get(agent)
+               "opencode": Path(environment.get("XDG_DATA_HOME") or base / ".local/share") / "opencode",
+               "antigravity": base / ".gemini/antigravity-cli"}
+    key = {"codex": "CODEX_HOME", "claude": "CLAUDE_CONFIG_DIR", "antigravity": "ANTIGRAVITY_CLI_HOME"}.get(agent)
     home = Path(record.get("home") or (environment.get(key) if key else None) or default[agent]).expanduser().resolve()
     if key:
         environment[key] = str(home)
@@ -103,6 +104,15 @@ def _jsonl(path, context):
 
 def _scan(context, identifier=None):
     home, agent = Path(context["home"]), context["agent"]
+    if agent == "antigravity":
+        from backend import antigravity_sessions
+        try:
+            items, truncated = antigravity_sessions.scan_history(
+                home, cwd=context["cwd"], identifier=identifier, limit=SCAN_LIMIT
+            )
+            return [{k: v for k, v in item.items() if k != "workspaces"} for item in items], truncated
+        except RuntimeError as exc:
+            raise restart.RestartError(str(exc)) from exc
     if agent == "opencode":
         dbpath = home / "opencode.db"
         if not _regular(dbpath, home):
@@ -168,8 +178,16 @@ def _occupied(context, sid):
             for fd in (directory / "fd").iterdir():
                 try:
                     path = Path(os.readlink(fd)).resolve()
-                    path.relative_to(context["home"])
-                    identifier = sessions.conversation_id(path.stem[-36:]) if path.suffix == ".jsonl" else None
+                    rel = path.relative_to(context["home"])
+                    if context["agent"] == "antigravity":
+                        if len(rel.parts) >= 2 and rel.parts[0] == "brain":
+                            identifier = sessions.conversation_id(rel.parts[1])
+                        elif len(rel.parts) == 2 and rel.parts[0] == "conversations" and path.suffix == ".pb":
+                            identifier = sessions.conversation_id(path.stem)
+                        else:
+                            identifier = None
+                    else:
+                        identifier = sessions.conversation_id(path.stem[-36:]) if path.suffix == ".jsonl" else None
                     if identifier:
                         occupied.add(identifier)
                 except (OSError, ValueError):
@@ -249,7 +267,8 @@ def bind(sid, tab, body):
         raise restart.RestartError("此对话正在其他窗口运行，不能重复启动")
     original = context["record"]
     args = original.get("args", {"codex": ["--sandbox", "workspace-write", "--ask-for-approval", "on-request"],
-                                 "claude": ["--permission-mode", "default"], "opencode": []}[context["agent"]])
+                                 "claude": ["--permission-mode", "default"], "opencode": [],
+                                 "antigravity": []}[context["agent"]])
     if not isinstance(args, list) or any(not isinstance(arg, str) for arg in args):
         raise restart.RestartError("原启动参数格式无效，不能安全恢复")
     record = {**original, "agent": context["agent"], "cwd": context["cwd"], "home": context["home"],

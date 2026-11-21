@@ -26,7 +26,7 @@ from backend import shared_install as shared
 
 def binary_text(agent, version="1.2.3", compatible=True):
     prefix = "codex-cli " if agent == "codex" else ""
-    flags = "--no-daemon --no-alt-screen --config -c -C --resume --settings --session --port --hostname"
+    flags = "--no-daemon --no-alt-screen --config -c -C --resume --conversation --settings --session --port --hostname"
     if not compatible:
         flags = "--help"
     return (f"#!{sys.executable}\nimport sys\n"
@@ -37,6 +37,8 @@ class AgentUpdateTests(unittest.TestCase):
     def setUp(self):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
+        previous_umask = os.umask(0o022)
+        self.addCleanup(os.umask, previous_umask)
         self.root = Path(self.stack.enter_context(tempfile.TemporaryDirectory(prefix="webcc-update-test-")))
         for name, path in (("AGENT_UPDATE_DIR", self.root / "updates"), ("AGENT_RUNTIME_DIR", self.root / "sessions"),
                            ("TERMINAL_LAUNCHER_DIR", self.root / "launchers")):

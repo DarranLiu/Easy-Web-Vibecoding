@@ -4,6 +4,23 @@ This project follows [Semantic Versioning](https://semver.org/) for tagged relea
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-11-21
+
+### Added
+
+- Antigravity integration with exact-session recovery, supported permissions, activity indicators and mobile commands. Native `agy update` remains the update mechanism.
+- Custom CLI launch presets with optional continue, resume and initial-prompt templates, preserved per-window settings and fullscreen wheel forwarding.
+- Cross-agent context handoff into a new window using a bounded private transcript/terminal snapshot without interrupting the source.
+
+### Improved
+
+- Agent badges, grouped launch controls, collapsed-workspace rendering and asynchronous terminal scrolling.
+- Custom CLI and context-clone fields use the workbench's actual theme tokens; long context identifiers no longer squeeze their labels.
+- Six focused, synthetic previews per README language: workspace, handoff, custom CLIs, updates, file preview and mobile commands.
+- Retained standalone authentication and privacy protections; documented history truncation and target-provider disclosure.
+
+See [release notes](docs/releases/v0.4.0.md).
+
 ### Fixed
 
 - A fresh install can open a normal shell or an installed agent without requiring every optional AI CLI. Missing tools still fail explicitly when invoked; web launchers never fall back to another executable or an old shared backend.
@@ -120,7 +137,9 @@ See the [English / Chinese release notes](docs/releases/v0.1.2.md) for the repor
 - Responsive desktop/mobile UI, bundled terminal fonts, themes, and PWA metadata.
 - Token authentication with privacy-hardened cookies, state files, previews, and logging defaults.
 
-[Unreleased]: https://github.com/DarranLiu/Easy-Web-Vibecoding/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/DarranLiu/Easy-Web-Vibecoding/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/DarranLiu/Easy-Web-Vibecoding/compare/v0.3.0...v0.4.0
+[0.3.0]: https://github.com/DarranLiu/Easy-Web-Vibecoding/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/DarranLiu/Easy-Web-Vibecoding/compare/v0.1.3...v0.2.0
 [0.1.3]: https://github.com/DarranLiu/Easy-Web-Vibecoding/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/DarranLiu/Easy-Web-Vibecoding/compare/v0.1.1...v0.1.2

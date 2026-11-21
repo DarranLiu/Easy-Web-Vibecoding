@@ -39,10 +39,10 @@ from fastapi import (
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from backend import codex_usage, config, disk, gpu, store, tmux_mgr
+from backend import codex_usage, config, custom_harnesses, disk, gpu, store, tmux_mgr
 from backend import terminal_launch
 from backend import agent_sessions, terminal_restart, terminal_permissions, terminal_recovery, agent_updates
-from backend import terminal_lookup, terminal_continuity
+from backend import terminal_lookup, terminal_continuity, session_clone
 from backend import known_ips
 from backend import workspaces, workspace_tools, agent_activity, reference_uploads
 from backend import presence as presence_store
@@ -304,16 +304,62 @@ def fs(path: str = "", _=Depends(require_auth)):
 
 @app.get("/api/config")
 def get_config(_=Depends(require_auth)):
+    try:
+        harnesses = custom_harnesses.list_harnesses()
+    except custom_harnesses.HarnessError:
+        harnesses = []
     return {
         "defaultDir": config.DEFAULT_DIR,
         "roots": config.ROOTS,
         "types": {
             "claude": config.CLAUDE_OK,
             "codex": config.CODEX_OK,
+            "antigravity": config.ANTIGRAVITY_OK,
             "opencode": config.OPENCODE_OK,
             "shell": True,
         },
+        "harnesses": harnesses,
     }
+
+
+@contextmanager
+def _harness_errors():
+    try:
+        yield
+    except custom_harnesses.HarnessError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=503, detail="自定义 Harness 存储暂不可用") from exc
+
+
+@app.get("/api/harnesses")
+def list_custom_harnesses(_=Depends(require_auth)):
+    with _harness_errors():
+        return JSONResponse({"harnesses": custom_harnesses.list_harnesses()},
+                            headers={"Cache-Control": "private, no-store"})
+
+
+@app.post("/api/harnesses")
+async def create_custom_harness(request: Request, _=Depends(require_auth)):
+    body = await _workspace_body(request)
+    with _harness_errors():
+        item = custom_harnesses.create_harness(body)
+        return JSONResponse(item, headers={"Cache-Control": "private, no-store"})
+
+
+@app.put("/api/harnesses/{hid}")
+async def update_custom_harness(hid: str, request: Request, _=Depends(require_auth)):
+    body = await _workspace_body(request)
+    with _harness_errors():
+        item = custom_harnesses.update_harness(hid, body)
+        return JSONResponse(item, headers={"Cache-Control": "private, no-store"})
+
+
+@app.delete("/api/harnesses/{hid}")
+def remove_custom_harness(hid: str, _=Depends(require_auth)):
+    with _harness_errors():
+        custom_harnesses.delete_harness(hid)
+        return JSONResponse({"ok": True}, headers={"Cache-Control": "private, no-store"})
 
 
 @app.get("/api/fs/resolve")
@@ -573,11 +619,23 @@ def _adopt_orphans(live: dict):
 
 def _serialize(live: dict):
     tabs = store.list_tabs()
+    try:
+        harness_map = {h["id"]: h for h in custom_harnesses.list_harnesses()}
+    except custom_harnesses.HarnessError:
+        harness_map = {}
     out = []
     for t in tabs:
         alive = t["id"] in live
         record = agent_sessions.load(t["id"])
-        out.append({**t, "alive": alive, "attached": live[t["id"]]["attached"] if alive else 0,
+        ttype = t.get("type")
+        extra = {}
+        if custom_harnesses.is_custom(ttype):
+            resolved = harness_map.get(ttype) or (t.get("harnessSnapshot") if isinstance(t.get("harnessSnapshot"), dict) else None)
+            if resolved:
+                extra["harnessName"] = resolved.get("name") or t.get("harnessName") or "自定义"
+                extra["hasResumeTemplate"] = bool(resolved.get("resumeTemplate"))
+                extra["quickCommands"] = resolved.get("quickCommands") or []
+        out.append({**t, **extra, "alive": alive, "attached": live[t["id"]]["attached"] if alive else 0,
                     "resumeAgent": record.get("agent") if record.get("agent") in terminal_launch.AGENTS else None,
                     "codexScrollback": bool(alive and live[t["id"]].get("codexScrollback", False)),
                     "continuity": terminal_continuity.status(t["id"], alive, record),
@@ -864,6 +922,12 @@ def _launch_cmd(ttype: str, mode: str) -> str:
         return setup + "; _cc_web_codex"
     if ttype == "opencode":
         return setup + "; _cc_web_opencode --port 0 --hostname 127.0.0.1"
+    if ttype == "antigravity":
+        modes = {
+            "new": "_cc_web_antigravity",
+            "continue": "_cc_web_antigravity --continue",
+        }
+        return setup + "; " + modes.get(mode, "_cc_web_antigravity")
     if ttype == "claude":
         modes = {
             "new": "_cc_web_claude",
@@ -883,24 +947,46 @@ async def create_session(request: Request, _=Depends(require_auth)):
     available = {
         "claude": config.CLAUDE_OK,
         "codex": config.CODEX_OK,
+        "antigravity": config.ANTIGRAVITY_OK,
         "opencode": config.OPENCODE_OK,
         "shell": True,
     }
-    if ttype not in available:
+    harness = None
+    if custom_harnesses.is_custom(ttype):
+        with _harness_errors():
+            harness = custom_harnesses.get_harness(ttype)
+        if not harness:
+            raise HTTPException(status_code=404, detail="未找到该自定义 Harness，请刷新后重试")
+        if mode == "continue" and not harness.get("continueCommand"):
+            raise HTTPException(status_code=400, detail="该自定义 Harness 未配置「续上次」命令")
+    elif ttype not in available:
         raise HTTPException(status_code=400, detail=f"不支持的终端类型: {ttype}")
-    if not available[ttype]:
+    elif not available[ttype]:
         raise HTTPException(status_code=503, detail=f"{ttype} 命令当前不可用")
     p = safe_resolve(cwd)
     if not p.is_dir():
         raise HTTPException(status_code=400, detail="目标不是一个目录")
     sid = tmux_mgr.gen_id()
     try:
-        tmux_mgr.start_session(sid, str(p), _launch_cmd(ttype, mode), {
-            "type": ttype, "mode": mode, "web_scrollback": int(ttype == "codex" and config.CODEX_SCROLLBACK),
-        })
+        if harness:
+            with _harness_errors():
+                launch_cmd = custom_harnesses.build_launch_command(harness, mode)
+            tmux_mgr.start_session(sid, str(p), launch_cmd, {
+                "type": ttype, "mode": mode, "web_scrollback": 0,
+                "alt_scroll": int(bool(harness.get("altScroll"))),
+            })
+        else:
+            tmux_mgr.start_session(sid, str(p), _launch_cmd(ttype, mode), {
+                "type": ttype, "mode": mode, "web_scrollback": int(ttype == "codex" and config.CODEX_SCROLLBACK),
+            })
     except RuntimeError as e:
         raise HTTPException(status_code=500, detail=str(e))
     tab = {"id": sid, "cwd": str(p), "type": ttype, "mode": mode, "created": _now(), "title": _title(str(p))}
+    if harness:
+        tab["harnessName"] = harness["name"]
+        tab["harnessSnapshot"] = custom_harnesses.snapshot_for_tab(harness)
+        tab["hasResumeTemplate"] = bool(harness.get("resumeTemplate"))
+        tab["quickCommands"] = harness.get("quickCommands") or []
     store.add_tab(tab)
     return {**tab, "alive": True, "attached": 0, "codexScrollback": ttype == "codex" and config.CODEX_SCROLLBACK}
 
@@ -917,6 +1003,9 @@ def stop_session(sid: str, _=Depends(require_auth)):
         elif record.get("agent") == "opencode" and agent_sessions.same_process(record):
             from backend import opencode_sessions
             opencode_sessions.refresh(sid, record)
+        elif record.get("agent") == "antigravity" and agent_sessions.same_process(record):
+            from backend import antigravity_sessions
+            antigravity_sessions.refresh(sid, record)
         tmux_mgr.kill_session(tmux_mgr.session_name(sid))  # ok if already gone
     return {"ok": True, "alive": False}
 
@@ -975,18 +1064,39 @@ def _start_session(sid):
         if not Path(tab["cwd"]).is_dir():
             raise HTTPException(status_code=400, detail="原目录已不存在，无法重启")
         ttype = tab.get("type", "claude")
-        if ttype == "claude":
-            mode = "continue"
+        if custom_harnesses.is_custom(ttype):
+            harness = custom_harnesses.resolve_for_tab(tab)
+            if not harness:
+                raise HTTPException(status_code=404, detail="未找到该自定义 Harness 的启动配置")
+            bound_id = custom_harnesses.valid_session_id(tab.get("customSessionId"))
+            with _harness_errors():
+                if bound_id and harness.get("resumeTemplate"):
+                    cmd = custom_harnesses.build_resume_command(harness, bound_id)
+                    mode = "resume"
+                else:
+                    mode = "continue" if tab.get("mode") == "continue" and harness.get("continueCommand") else "new"
+                    cmd = custom_harnesses.build_launch_command(harness, mode)
+            try:
+                tmux_mgr.start_session(sid, tab["cwd"], cmd, {
+                    "type": ttype, "mode": mode, "web_scrollback": 0,
+                    "alt_scroll": int(bool(harness.get("altScroll"))),
+                })
+            except RuntimeError as e:
+                raise HTTPException(status_code=500, detail=str(e))
+            store.update_tab(sid, mode=mode)
         else:
-            mode = tab.get("mode", "new")
-        cmd = _launch_cmd(ttype, mode)
-        try:
-            tmux_mgr.start_session(sid, tab["cwd"], cmd, {
-                "type": ttype, "mode": mode, "web_scrollback": int(ttype == "codex" and config.CODEX_SCROLLBACK),
-            })
-        except RuntimeError as e:
-            raise HTTPException(status_code=500, detail=str(e))
-        store.update_tab(sid, mode=mode)
+            if ttype == "claude":
+                mode = "continue"
+            else:
+                mode = tab.get("mode", "new")
+            cmd = _launch_cmd(ttype, mode)
+            try:
+                tmux_mgr.start_session(sid, tab["cwd"], cmd, {
+                    "type": ttype, "mode": mode, "web_scrollback": int(ttype == "codex" and config.CODEX_SCROLLBACK),
+                })
+            except RuntimeError as e:
+                raise HTTPException(status_code=500, detail=str(e))
+            store.update_tab(sid, mode=mode)
     tab = store.get_tab(sid)
     scrollback = next((s.get("codexScrollback", False) for s in tmux_mgr.list_sessions() if s["id"] == sid), False)
     return {**tab, "alive": True, "attached": 0, "codexScrollback": scrollback}
@@ -1008,6 +1118,8 @@ def inspect_restart(sid: str, _=Depends(require_auth)):
     if not tab:
         raise HTTPException(status_code=404, detail="没有这个标签")
     try:
+        if custom_harnesses.is_custom(tab.get("type")) and agent_sessions.load(sid).get("agent") not in terminal_launch.AGENTS:
+            return custom_harnesses.inspect_restart(sid, tab)
         return terminal_restart.inspect(sid, tab)
     except terminal_restart.RestartError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
@@ -1019,6 +1131,14 @@ def inspect_permissions(sid: str, _=Depends(require_auth)):
     if not tab:
         raise HTTPException(status_code=404, detail="没有这个标签")
     try:
+        if custom_harnesses.is_custom(tab.get("type")) and agent_sessions.load(sid).get("agent") not in terminal_launch.AGENTS:
+            return {
+                "ready": False,
+                "agent": tab["type"],
+                "running": tmux_mgr.session_exists(tmux_mgr.session_name(sid)),
+                "current": {"values": {}, "label": "自定义启动参数"},
+                "reason": "自定义 Harness 的参数由启动命令决定，请在「新建终端 → 自定义 Harness」中修改",
+            }
         return terminal_permissions.inspect(sid, tab)
     except terminal_restart.RestartError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
@@ -1060,6 +1180,8 @@ async def bind_restart(sid: str, request: Request, _=Depends(require_auth)):
         raise HTTPException(status_code=400, detail="请求内容无效")
     try:
         with agent_sessions.lock(sid, "operation", blocking=False):
+            if custom_harnesses.is_custom(tab.get("type")) and agent_sessions.load(sid).get("agent") not in terminal_launch.AGENTS:
+                return await asyncio.to_thread(custom_harnesses.bind_session, sid, tab, body.get("sessionId"))
             return await asyncio.to_thread(terminal_restart.bind, sid, tab, body.get("sessionId"))
     except BlockingIOError:
         raise HTTPException(status_code=409, detail="此终端正在执行其他操作")
@@ -1076,9 +1198,42 @@ async def restart_session(sid: str, request: Request, _=Depends(require_auth)):
     if not isinstance(body, dict):
         raise HTTPException(status_code=400, detail="请求内容无效")
     try:
+        if custom_harnesses.is_custom(tab.get("type")) and agent_sessions.load(sid).get("agent") not in terminal_launch.AGENTS:
+            return await asyncio.to_thread(custom_harnesses.restart_session, sid, tab, body)
         return await asyncio.to_thread(terminal_restart.restart, sid, tab, body)
+    except BlockingIOError:
+        raise HTTPException(status_code=409, detail="此终端正在执行其他操作")
     except terminal_restart.RestartError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+
+
+@app.get("/api/sessions/{sid}/clone")
+def inspect_session_clone(sid: str, _=Depends(require_auth)):
+    tab = store.get_tab(sid)
+    if not tab:
+        raise HTTPException(status_code=404, detail="没有这个标签")
+    try:
+        result = session_clone.inspect_source(sid, tab, safe_resolve)
+        return JSONResponse(result, headers={"Cache-Control": "private, no-store"})
+    except session_clone.CloneError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+    except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
+        raise HTTPException(status_code=503, detail="读取源会话上下文暂不可用") from exc
+
+
+@app.post("/api/sessions/{sid}/clone")
+async def create_session_clone(sid: str, request: Request, _=Depends(require_auth)):
+    tab = store.get_tab(sid)
+    if not tab:
+        raise HTTPException(status_code=404, detail="没有这个标签")
+    body = await _workspace_body(request)
+    try:
+        result = await asyncio.to_thread(session_clone.clone_session, sid, tab, body, safe_resolve)
+        return JSONResponse(result, headers={"Cache-Control": "private, no-store"})
+    except session_clone.CloneError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+    except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
+        raise HTTPException(status_code=503, detail="克隆窗口创建未完成，请稍后重试") from exc
 
 
 @app.get("/api/agents/versions")
@@ -1350,7 +1505,7 @@ async def ws_term(websocket: WebSocket, sid: str):
                 # If the user scrolled into copy-mode, typing should snap back to
                 # the live prompt instead of being eaten as copy-mode navigation.
                 if scrolled:
-                    tmux_mgr.exit_copy_mode(name)
+                    await asyncio.to_thread(tmux_mgr.exit_copy_mode, name)
                     scrolled = False
                 await asyncio.wait_for(_write_pty_input(master_fd, obj.get("data", "").encode()), timeout=30)
             elif t == "resize":
@@ -1358,7 +1513,7 @@ async def ws_term(websocket: WebSocket, sid: str):
                 _set_winsize(master_fd, max(2, min(300, int(obj.get("rows", 24)))),
                              max(8, min(500, int(obj.get("cols", 80)))))
             elif t == "scroll":
-                if tmux_mgr.scroll_session(name, int(obj.get("lines", 0)), scroll_state, obj.get("row", 2)):
+                if await asyncio.to_thread(tmux_mgr.scroll_session, name, int(obj.get("lines", 0)), scroll_state, obj.get("row", 2)):
                     scrolled = True
     except WebSocketDisconnect:
         pass

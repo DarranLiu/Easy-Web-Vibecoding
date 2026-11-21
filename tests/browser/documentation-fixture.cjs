@@ -24,8 +24,9 @@ async function documentationWorkspace(page, locale) {
     if (p === '/api/agents/versions') return ok({
       current: { agent: 'codex', version: '1.2.1' },
       resume: { ready: true, agent: 'codex', running: true, sessionId: '11111111-2222-4333-8444-555555555555', expected: 'synthetic-only' },
-      agents: ['codex', 'claude', 'opencode'].map(agent => ({ agent, installed: '1.2.3', latest: '1.2.4',
-        running: agent === 'codex' ? '1.2.1' : null, status: 'outdated', canUpdate: true,
+      agents: ['codex', 'claude', 'opencode', 'antigravity'].map(agent => ({ agent, installed: '1.2.3', latest: agent === 'antigravity' ? null : '1.2.4',
+        running: agent === 'codex' ? '1.2.1' : null, status: agent === 'antigravity' ? 'unknown' : 'outdated', canUpdate: agent !== 'antigravity',
+        managed: agent !== 'antigravity', note: agent === 'antigravity' ? '通过原生命令 agy update 检查与更新' : '',
         runningStatus: agent === 'codex' ? 'outdated' : 'unknown', checkedAt: now, job: {} })),
     });
     if (p.endsWith('/restart')) return ok({ ready: true, running: true, agent: 'codex',

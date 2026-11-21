@@ -1191,6 +1191,8 @@
     const openedHere = new Set(panes.map(pane => pane.tab?.id || pane.savedId).filter(Boolean));
     for (const tab of tabs.sort((a, b) => Number(b.alive) - Number(a.alive) || Number(splitSelection.includes(b.id)) - Number(splitSelection.includes(a.id)))) {
       const row = document.createElement("label"); row.className = "ws-split-row";
+      const agent = tab.resumeAgent || tab.type || "shell";
+      row.dataset.agent = agent;
       const checkbox = document.createElement("input"); checkbox.type = "checkbox"; checkbox.dataset.session = tab.id;
       checkbox.checked = splitSelection.includes(tab.id);
       checkbox.setAttribute("aria-label", displayName(tab));
@@ -1201,7 +1203,7 @@
       };
       row.append(checkbox);
       const description = document.createElement("span"); description.className = "ws-split-name";
-      description.innerHTML = '<b>' + esc(displayName(tab)) + '</b><small>' + esc(typeLabel(tab.type)) + ' · ' + esc(tab.cwd || "") + '</small>';
+      description.innerHTML = '<b>' + esc(displayName(tab)) + '</b><small><span class="ws-agent-tag">' + esc(typeLabel(agent)) + '</span> · ' + esc(tab.cwd || "") + '</small>';
       const elsewhere = screens.filter(screen => screen.id !== activeScreen && screen.panes.includes(tab.id)).map(screen => screen.name);
       const opened = document.createElement("small"); opened.className = "ws-split-open";
       row.dataset.openState = openedHere.has(tab.id) ? "current" : elsewhere.length ? "other" : "closed";
@@ -1336,6 +1338,49 @@
       applyingLayout = false; splitPending = false; renderNavigation();
       await loadTabs();
       if (device !== deviceKey()) await restoreDeviceLayout();
+    }
+  }
+
+  async function placeClonedSession(sourceSid, tab, destination, context) {
+    if (!tab?.id) return;
+    ++tabsLoadSeq;
+    const index = state.tabs.findIndex(item => item.id === tab.id);
+    if (index < 0) state.tabs.push(tab); else state.tabs[index] = tab;
+
+    const ownerSpace = workspaces.find(item => item.members.includes(sourceSid)) || current;
+    if (ownerSpace && !ownerSpace.members.includes(tab.id)) {
+      try {
+        const updated = await api("/api/workspaces/" + encodeURIComponent(ownerSpace.id), {
+          method: "PATCH",
+          body: JSON.stringify({ members: [...ownerSpace.members, tab.id], revision: ownerSpace.revision }),
+        });
+        Object.assign(ownerSpace, updated);
+      } catch (_) {}
+    }
+
+    splitPending = true;
+    try {
+      packedSnapshot();
+      const ids = snapshot().panes.filter(Boolean), limit = mqMobile.matches ? 1 : MAX_PANES;
+      const useNew = destination === "new" || (destination === "current" && ids.length >= limit && limit > 1);
+      const next = useNew && screens.length < 16 ? appendScreen() : screens.find(screen => screen.id === activeScreen);
+      activeScreen = next.id;
+      if (limit === 1 && !useNew) {
+        next.panes = [tab.id];
+      } else if (!next.panes.includes(tab.id)) {
+        const empty = next.panes.indexOf(null);
+        if (empty >= 0) next.panes[empty] = tab.id;
+        else next.panes.push(tab.id);
+      }
+      next.active = tab.id; next.maximized = null;
+      applyingLayout = true; reconcilePanes(next); applyingLayout = false;
+      interacted(tab.id); layoutChanged();
+      await persist();
+      revealActiveSession();
+    } finally {
+      applyingLayout = false; splitPending = false; renderNavigation();
+      await loadTabs();
+      if (context && device !== deviceKey()) await restoreDeviceLayout();
     }
   }
 
@@ -1641,17 +1686,19 @@
       group.rows.set(tab.id, row);
     }
     const pane = paneOfTab(tab.id), index = panes.indexOf(pane), phase = tab.alive ? statusOf(tab).phase : "offline";
+    const agent = tab.resumeAgent || tab.type || "shell";
     row.classList.toggle("is-active", !!pane && pane === active);
-    const signature = JSON.stringify([displayName(tab), tab.cwd, tab.type, tab.alive, phase, index, pane === active, navigationPending, splitPending, switching, applyingLayout, renamingSessions.has(tab.id)]);
+    const signature = JSON.stringify([displayName(tab), tab.cwd, agent, tab.alive, phase, index, pane === active, navigationPending, splitPending, switching, applyingLayout, renamingSessions.has(tab.id)]);
     if (row.dataset.signature === signature) return row;
-    row.dataset.signature = signature; row.dataset.phase = phase; row.classList.toggle("is-visible", !!pane);
+    row.dataset.signature = signature; row.dataset.phase = phase; row.dataset.agent = agent; row.classList.toggle("is-visible", !!pane);
     const open = row.firstElementChild, split = row.lastElementChild;
-    const status = phases[phase] || "未知";
+    const status = phases[phase] || "未知", agentName = typeLabel(agent);
     open.innerHTML = '<span class="ws-session-dot" aria-hidden="true"></span><span class="ws-session-main"><span class="ws-session-name">' + esc(displayName(tab)) + '</span></span>' + (pane ? '<span class="ws-pane-badge">' + (index + 1) + '</span>' : "");
     const meta = row.querySelector(".ws-session-meta");
-    meta.textContent = typeLabel(tab.type) + ' · ' + status; meta.title = meta.textContent;
-    open.title = displayName(tab) + " · " + typeLabel(tab.type) + " · " + status + (pane ? " · 窗格 " + (index + 1) : "") + "\n" + (tab.cwd || "");
-    open.setAttribute("aria-label", (tab.alive ? "打开 " : "启动并恢复 ") + displayName(tab) + "，" + typeLabel(tab.type) + "，" + status + (pane ? "，窗格 " + (index + 1) : ""));
+    meta.innerHTML = '<span class="ws-agent-tag">' + esc(agentName) + '</span> · ' + esc(status);
+    meta.title = agentName + ' · ' + status;
+    open.title = displayName(tab) + " · " + agentName + " · " + status + (pane ? " · 窗格 " + (index + 1) : "") + "\n" + (tab.cwd || "");
+    open.setAttribute("aria-label", (tab.alive ? "打开 " : "启动并恢复 ") + displayName(tab) + "，" + agentName + "，" + status + (pane ? "，窗格 " + (index + 1) : ""));
     open.setAttribute("aria-current", String(!!pane && pane === active));
     open.disabled = navigationPending || splitPending || switching || applyingLayout;
     const rename = row.querySelector(".ws-session-rename");
@@ -1680,6 +1727,7 @@
       const el = button(icon, label, () => { close(); action(); }, "ws-row"); el.disabled = disabled;
       const text = document.createElement("span"); text.textContent = label; el.append(text); modal.querySelector(".ws-session-commands").append(el);
     };
+    command("CopyPlus", "克隆上下文到新窗口（支持跨 Agent）…", () => window.ccClone?.open(sid));
     command("PanelTopClose", "关闭当前分屏（后台继续运行）", () => { const pane = paneOfTab(sid); if (pane) closePane(pane); }, !paneOfTab(sid));
     if (tab.alive) command("Square", "停止后台会话…", () => requestStopTab(state.tabs.find(item => item.id === sid) || tab));
     else command("Trash2", "删除已停止的会话标签…", () => deleteTab(sid));
@@ -1740,16 +1788,20 @@
       group.header.setAttribute("aria-current", String(space.id === current?.id)); group.header.setAttribute("aria-expanded", String(expanded));
       group.header.classList.toggle("has-active-session", space.id === activeGroup);
       group.body.hidden = !expanded;
-      const live = tabs.filter(tab => tab.alive), stopped = tabs.filter(tab => !tab.alive);
-      orderChildren(group.live, live.map(tab => updateSessionRow(group, tab)));
-      orderChildren(group.stopped, stopped.map(tab => updateSessionRow(group, tab)));
       const showStopped = !!query || !!treeState.stopped[space.id];
-      group.stopped.hidden = !showStopped; group.stoppedToggle.hidden = !stopped.length;
-      group.stoppedToggle.setAttribute("aria-expanded", String(showStopped));
-      group.stoppedToggle.setAttribute("aria-label", "已停止 · " + stopped.length);
-      const stoppedLabel = uiIcon(showStopped ? "ChevronDown" : "ChevronRight") + '<span>已停止 · ' + stopped.length + '</span>';
-      if (group.stoppedToggle.innerHTML !== stoppedLabel) group.stoppedToggle.innerHTML = stoppedLabel;
-      for (const [id, row] of group.rows) if (!members.some(tab => tab.id === id)) { row.remove(); group.rows.delete(id); }
+      const collapsedSig = !expanded && !query ? tabs.map(tab => tab.id + ":" + Number(!!tab.alive)).join(",") + "|" + Number(showStopped) : "";
+      if (!collapsedSig || group.root.dataset.collapsedSig !== collapsedSig || group.rows.size !== tabs.length) {
+        group.root.dataset.collapsedSig = collapsedSig;
+        const live = tabs.filter(tab => tab.alive), stopped = tabs.filter(tab => !tab.alive);
+        orderChildren(group.live, live.map(tab => updateSessionRow(group, tab)));
+        orderChildren(group.stopped, stopped.map(tab => updateSessionRow(group, tab)));
+        group.stopped.hidden = !showStopped; group.stoppedToggle.hidden = !stopped.length;
+        group.stoppedToggle.setAttribute("aria-expanded", String(showStopped));
+        group.stoppedToggle.setAttribute("aria-label", "已停止 · " + stopped.length);
+        const stoppedLabel = uiIcon(showStopped ? "ChevronDown" : "ChevronRight") + '<span>已停止 · ' + stopped.length + '</span>';
+        if (group.stoppedToggle.innerHTML !== stoppedLabel) group.stoppedToggle.innerHTML = stoppedLabel;
+        for (const [id, row] of group.rows) if (!members.some(tab => tab.id === id)) { row.remove(); group.rows.delete(id); }
+      }
       wanted.push(group.root);
     }
     for (const [id, group] of treeGroups) if (!groups.some(space => space.id === id)) { group.root.remove(); treeGroups.delete(id); }
@@ -1876,7 +1928,7 @@
   function renderFleet() {
     const content = $("ws-deck-content");
     const tabs = state.tabs.filter(tab => globalFleet || !current || current.members.includes(tab.id));
-    const signature = JSON.stringify([globalFleet, current?.id, current?.name, tabs.map(tab => [tab.id, displayName(tab), tab.cwd, tab.type, tab.alive, statusOf(tab).phase, statusOf(tab).source])]);
+    const signature = JSON.stringify([globalFleet, current?.id, current?.name, tabs.map(tab => [tab.id, displayName(tab), tab.cwd, tab.resumeAgent || tab.type, tab.alive, statusOf(tab).phase, statusOf(tab).source])]);
     if (content.dataset.panel === "fleet" && content.dataset.signature === signature) return;
     content.dataset.panel = "fleet"; content.dataset.signature = signature;
     content.innerHTML = '<div class="ws-panel-toolbar"><span>' + esc(globalFleet ? "全部终端" : current?.name || "工作区") + '</span><div class="ws-segments"><button id="ws-fleet-current" aria-pressed="' + !globalFleet + '">当前</button><button id="ws-fleet-all" aria-pressed="' + globalFleet + '">全部</button></div></div>';
@@ -1884,11 +1936,11 @@
     $("ws-fleet-all").onclick = () => { globalFleet = true; renderFleet(); };
     const priority = { needs_attention: 0, error: 1, working: 2, complete: 3, idle: 4, online: 5, offline: 6 };
     for (const tab of [...tabs].sort((a, b) => priority[statusOf(a).phase] - priority[statusOf(b).phase])) {
-      const status = statusOf(tab), row = document.createElement("section");
-      row.className = "ws-agent"; row.dataset.session = tab.id;
-      row.innerHTML = '<div class="ws-agent-head">' + uiIcon(tab.type === "shell" ? "Terminal" : "Bot") + '<span class="ws-agent-name">' + esc(displayName(tab)) + '</span><span class="ws-phase" data-phase="' + esc(status.phase) + '" title="' + esc(status.source) + '">' + esc(phases[status.phase] || "未知") + '</span></div><div class="ws-agent-meta"><span title="' + esc(tab.cwd) + '">' + esc(typeLabel(tab.type)) + ' · ' + esc(tabBasename(tab.cwd)) + '</span><div class="ws-agent-actions"></div></div>';
+      const status = statusOf(tab), agent = tab.resumeAgent || tab.type || "shell", row = document.createElement("section");
+      row.className = "ws-agent"; row.dataset.session = tab.id; row.dataset.agent = agent;
+      row.innerHTML = '<div class="ws-agent-head">' + uiIcon(agent === "shell" ? "Terminal" : "Bot") + '<span class="ws-agent-name">' + esc(displayName(tab)) + '</span><span class="ws-phase" data-phase="' + esc(status.phase) + '" title="' + esc(status.source) + '">' + esc(phases[status.phase] || "未知") + '</span></div><div class="ws-agent-meta"><span title="' + esc(tab.cwd) + '"><span class="ws-agent-tag">' + esc(typeLabel(agent)) + '</span> · ' + esc(tabBasename(tab.cwd)) + '</span><div class="ws-agent-actions"></div></div>';
       const actions = row.querySelector(".ws-agent-actions");
-      actions.append(button("ArrowUpRight", "打开会话", async () => { await openTab(tab); if (mqMobile.matches) toggleDeck(false); }), button("RotateCw", "重启并恢复原会话", () => requestRestartTab(tab)), button("Pencil", "重命名终端", () => renameTab(tab)));
+      actions.append(button("ArrowUpRight", "打开会话", async () => { await openTab(tab); if (mqMobile.matches) toggleDeck(false); }), button("CopyPlus", "克隆上下文到新窗口", () => { if (mqMobile.matches) toggleDeck(false); window.ccClone?.open(tab.id); }), button("RotateCw", "重启并恢复原会话", () => requestRestartTab(tab)), button("Pencil", "重命名终端", () => renameTab(tab)));
       content.append(row);
     }
     if (!tabs.length) content.insertAdjacentHTML("beforeend", '<div class="ws-message">暂无终端</div>');
@@ -2198,7 +2250,7 @@
   window.addEventListener("pagehide", checkpoint);
   window.addEventListener("beforeunload", event => { if (editor?.dirty) { event.preventDefault(); event.returnValue = ""; } });
   window.ccWorkspace = {
-    sessionsChanged, layoutChanged, beforeOpen, openSplitPicker, interacted, revealActiveSession, paneCreated, idOpenContext, openById,
+    sessionsChanged, layoutChanged, beforeOpen, openSplitPicker, interacted, revealActiveSession, paneCreated, idOpenContext, openById, placeClonedSession,
     async terminalCreated(tab) {
       if (current && !current.members.includes(tab.id)) {
         try { await changeWorkspace({ members: [...current.members, tab.id] }); touchWorkspace(current); } catch (error) { notify(error); }

@@ -47,7 +47,7 @@
       radio.onchange = () => { selected = item; update(); };
       const text = document.createElement("span"), name = document.createElement("b");
       name.textContent = item.name || item.nativeId || item.id; text.append(name);
-      const agent = ["codex", "claude", "opencode", "shell"].includes(item.agent) ? typeLabel(item.agent) : "程序未识别";
+      const agent = (["codex", "claude", "antigravity", "opencode", "shell"].includes(item.agent) || isCustomHarness(item.agent)) ? typeLabel(item.agent) : "程序未识别";
       const lines = [agent + " · " + (item.resumePending ? "窗口已启动 · 等待原生确认" : { attach: "运行中 · 直接打开", resume: "已停止 · 恢复原对话", import: "本地历史 · 尚未加入网页", blocked: "暂不可打开" }[item.action] || "状态未知"),
         item.cwd, item.nativeId || item.id, item.reason];
       const elsewhere = context.locations.filter(screen => item.id && screen.id !== context.screen && screen.panes.includes(item.id));
@@ -61,7 +61,7 @@
     event.preventDefault(); if (busy || event.isComposing) return;
     context = window.ccWorkspace.idOpenContext();
     reset(); const value = $("session-lookup-input").value.trim();
-    if (!/^(?:[a-zA-Z0-9_-]{1,64}|ses_[a-zA-Z0-9]{8,64})$/.test(value)) { status("请输入完整的窗口 ID 或会话 ID", true); return; }
+    if (!/^(?:[A-Za-z0-9][A-Za-z0-9._:-]{0,63}|[a-zA-Z0-9_-]{1,64}|ses_[a-zA-Z0-9]{8,64})$/.test(value)) { status("请输入完整的窗口 ID 或会话 ID", true); return; }
     const seq = sequence; controller = new AbortController();
     $("session-lookup-form").setAttribute("aria-busy", "true"); status("正在查找本地会话");
     const valid = () => seq === sequence && layerOpen(modal);

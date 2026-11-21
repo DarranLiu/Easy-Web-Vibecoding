@@ -1,5 +1,9 @@
 /* Version management does not send keystrokes or native slash commands. */
-const versionNames = { codex: "Codex", claude: "Claude Code", opencode: "OpenCode" };
+const versionNames = { codex: "Codex", claude: "Claude Code", antigravity: "Antigravity", opencode: "OpenCode" };
+const formatMegabytes = bytes => {
+  const mb = Math.max(0, Number(bytes) || 0) / 1048576;
+  return mb > 0 && mb < 10 ? mb.toFixed(1) : String(Math.round(mb));
+};
 const updatePhases = new Set(["queued", "downloading", "extracting", "checking", "activating", "restarting"]);
 const versionJobs = new Map();
 let versionView = null, versionTarget = null, versionGeneration = 0, versionLoading = false, versionPollTimer = null;
@@ -56,13 +60,14 @@ function renderVersions() {
     const note = section.querySelector(".version-note");
     const messages = [];
     if (row.error) messages.push(row.error);
+    if (row.note) messages.push(row.note);
     if (target && !versionView.resume?.ready && versionView.resume?.reason) messages.push(versionView.resume.reason);
     if (row.running && row.installed && row.running !== row.installed) messages.push("当前窗口与安装版本不同");
     if (row.runningStatus === "outdated") messages.push("当前窗口仍在运行旧版");
     if (job?.message) {
       messages.push(superseded ? "历史更新未完成；当前安装已更新" : job.message);
       if (superseded && job.mode === "update-restart" && job.sid === versionTarget?.id) messages.push("该次会话恢复未确认");
-      if (job.phase === "downloading" && job.total) messages.push(Math.round((job.received || 0) / 1048576) + " / " + Math.round(job.total / 1048576) + " MB");
+      if (job.phase === "downloading" && job.total) messages.push(formatMegabytes(job.received) + " / " + formatMegabytes(job.total) + " MB");
     }
     note.textContent = messages.join(" · ");
     note.classList.toggle("warning", !!row.error || (!superseded && ["failed", "interrupted"].includes(job?.phase)));
@@ -77,9 +82,10 @@ function renderVersions() {
       button.onclick = action;
       actions.appendChild(button);
     }
-    command("仅更新", "Download", !row.canUpdate || busy || versionLoading, () => submitVersionUpdate(row, false));
+    const selfManaged = row.agent === "antigravity";
+    if (!selfManaged) command("仅更新", "Download", !row.canUpdate || busy || versionLoading, () => submitVersionUpdate(row, false));
     if (target) {
-      command("更新并恢复", "PackageCheck", !row.canUpdate || busy || versionLoading || !versionView.resume?.ready,
+      if (!selfManaged) command("更新并恢复", "PackageCheck", !row.canUpdate || busy || versionLoading || !versionView.resume?.ready,
         () => submitVersionUpdate(row, true));
       command("重启并恢复", "RotateCw", busy || !(versionView.resume?.ready || versionView.resume?.canBind) || restartRequests.has(versionTarget?.id), async () => {
         if (!versionTargetValid()) { showToast("目标窗口已切换，请重新打开版本面板"); return; }

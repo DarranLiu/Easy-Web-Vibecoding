@@ -67,6 +67,8 @@ CC_WEB_DEFAULT_DIR=/home/your-user/projects
 | `CC_WEB_CLAUDE` | Claude Code 可执行文件。 |
 | `CC_WEB_CODEX` | Codex 可执行文件。 |
 | `CC_WEB_OPENCODE` | OpenCode 可执行文件。 |
+| `CC_WEB_ANTIGRAVITY` | `agy` 可执行文件，需自行安装登录，更新走 `agy update`。 |
+| `CC_WEB_CUSTOM_HARNESSES` | 自定义 CLI 私密预设文件，默认 `~/.cache/cc-web-terminal/custom-harnesses.json`。 |
 | `CC_WEB_CODEX_MODEL_CATALOG` | 默认 `auto`，启动时从选定 Codex 程序刷新；也支持指定 JSON 路径，空字符串关闭覆盖。 |
 | `CC_WEB_UPLOAD_DIR` | 参考文件缓存，默认在 `CC_WEB_DEFAULT_DIR` 下的 `.cc-web-uploads`；必须位于文件白名单内，不要提交到 Git。 |
 | `CC_WEB_CODEX_STATUS_LINE` | Codex 原生底栏项目，逗号分隔。 |

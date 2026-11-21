@@ -17,6 +17,8 @@ async function workspace(page, theme = 'dark', options = {}) {
     { id: 'ws_tools', name: 'Tools', cwd: '/workspace/tools', members: ['demo03'], pinned: false, revision: 1 },
   ];
   spaces.push(...(options.extraSpaces || []));
+  let harnesses = [...(options.harnesses || [])];
+  let createdCount = 0;
   const layouts = options.layouts || {}, events = [{ id: 'event_one', sid: 'demo03', phase: 'needs_attention', time: 1800000000, seen: 0 }];
   let edit = { text: 'export const answer = 42;\n', etag: 'original', encoding: 'utf-8' };
   await page.addInitScript(({ theme, initial, profile, identity, journal, deck }) => {
@@ -116,12 +118,59 @@ async function workspace(page, theme = 'dark', options = {}) {
         return ok({ ok: true });
       }
       if (p === '/api/fleet/ack') { events.forEach(event => { if (body.ids.includes(event.id)) event.seen = 1; }); return ok({ ok: true }); }
-      if (p === '/api/config') return ok({ defaultDir: '/workspace/demo', roots: ['/workspace'], types: { shell: true, codex: true, claude: true, opencode: true } });
+      if (p === '/api/config') return ok({ defaultDir: '/workspace/demo', roots: ['/workspace'], types: { shell: true, codex: true, claude: true, antigravity: true, opencode: true }, harnesses });
+      if (p === '/api/harnesses') {
+        if (method === 'POST') {
+          const q = typeof body.quickCommands === 'string'
+            ? body.quickCommands.split(/[,，\n]+/).map(s => s.trim()).filter(Boolean).map(s => { const [c, ...rest] = s.split(/\s+/); return { command: c, label: rest.join(' ') || c }; })
+            : (body.quickCommands || []);
+          const created = {
+            id: 'custom_' + String(harnesses.length + 1).padStart(8, 'a'),
+            name: body.name,
+            command: body.command,
+            continueCommand: body.continueCommand || '',
+            resumeTemplate: body.resumeTemplate || '',
+            altScroll: !!body.altScroll,
+            quickCommands: q,
+          };
+          harnesses.push(created);
+          return ok(created);
+        }
+        return ok({ harnesses });
+      }
+      if (p.startsWith('/api/harnesses/')) {
+        const hid = p.split('/').pop();
+        if (method === 'DELETE') {
+          harnesses = harnesses.filter(h => h.id !== hid);
+          return ok({ ok: true });
+        }
+        if (method === 'PUT') {
+          const idx = harnesses.findIndex(h => h.id === hid);
+          if (idx === -1) return route.fulfill({ status: 404, json: { detail: 'Not found' } });
+          const q = typeof body.quickCommands === 'string'
+            ? body.quickCommands.split(/[,，\n]+/).map(s => s.trim()).filter(Boolean).map(s => { const [c, ...rest] = s.split(/\s+/); return { command: c, label: rest.join(' ') || c }; })
+            : (body.quickCommands || []);
+          harnesses[idx] = { ...harnesses[idx], ...body, quickCommands: q };
+          return ok(harnesses[idx]);
+        }
+      }
       if (p === '/api/sessions') {
         if (method === 'POST') {
           if (options.createDelay) await new Promise(resolve => setTimeout(resolve, options.createDelay));
           if (options.failCreation) return route.fulfill({ status: 500, json: { detail: 'Create failed safely' } });
-          const tab = { ...body, id: 'new001', title: 'New terminal', alive: true };
+          const matchedHarness = harnesses.find(h => h.id === body.type);
+          const tab = {
+            ...body,
+            id: 'new' + String(++createdCount).padStart(3, '0'),
+            title: 'New terminal',
+            alive: true,
+            ...(matchedHarness ? {
+              harnessName: matchedHarness.name,
+              harnessSnapshot: { ...matchedHarness },
+              hasResumeTemplate: !!matchedHarness.resumeTemplate,
+              quickCommands: matchedHarness.quickCommands || [],
+            } : {}),
+          };
           tabs.push(tab); return ok(tab);
         }
         if (options.slowSessions) await new Promise(resolve => setTimeout(resolve, 300));
@@ -135,35 +184,109 @@ async function workspace(page, theme = 'dark', options = {}) {
         tab.name = body.name;
         return ok({ ok: true, name: tab.name });
       }
+      if (p.endsWith('/clone')) {
+        const tab = tabs.find(item => item.id === p.split('/')[3]);
+        if (!tab) return route.fulfill({ status: 404, json: { detail: 'Window removed' } });
+        const nativeId = tab.type === 'shell' ? null :
+          /^custom_[a-f0-9]{8}$/.test(tab.type) ? (tab.customSessionId || null) :
+          tab.type === 'opencode' ? 'ses_123456789abcdef' :
+          tab.type === 'claude' ? '12345678-1234-4234-8234-123456789abc' :
+          tab.type === 'antigravity' ? 'f7b028ac-282a-4f6d-8dde-0d375ece1eb2' : '87654321-1234-4234-8234-123456789abc';
+        if (method === 'GET') {
+          return ok({
+            id: tab.id,
+            name: tab.name || tab.title || ('cc_' + tab.id),
+            cwd: tab.cwd,
+            alive: !!tab.alive,
+            sourceAgent: tab.type,
+            sourceLabel: tab.harnessName || (tab.type === 'codex' ? 'Codex' : tab.type === 'claude' ? 'Claude Code' : tab.type === 'antigravity' ? 'Antigravity' : tab.type === 'opencode' ? 'OpenCode' : '普通终端'),
+            nativeSessionId: nativeId,
+            hasTranscript: !!nativeId,
+            scrollbackLines: 42,
+            targets: [
+              { type: 'claude', label: 'Claude Code', available: true, delivery: 'native-flag' },
+              { type: 'antigravity', label: 'Antigravity', available: true, delivery: 'native-flag' },
+              { type: 'codex', label: 'Codex', available: true, delivery: 'native-flag' },
+              { type: 'opencode', label: 'OpenCode', available: true, delivery: 'native-flag' },
+              ...harnesses.map(h => ({ type: h.id, label: h.name, available: true, delivery: h.promptTemplate ? 'native-flag' : 'pty-send' })),
+              { type: 'shell', label: '普通终端', available: true, delivery: 'shell' },
+            ],
+          });
+        }
+        if (method === 'POST') {
+          const targetType = body.targetType || tab.type;
+          const matchedHarness = harnesses.find(h => h.id === targetType);
+          const label = matchedHarness ? matchedHarness.name : (targetType === 'antigravity' ? 'Antigravity' : targetType === 'claude' ? 'Claude Code' : targetType === 'codex' ? 'Codex' : targetType === 'opencode' ? 'OpenCode' : '终端');
+          const cloned = {
+            id: 'clone' + String(tabs.length + 1).padStart(2, '0'),
+            cwd: tab.cwd,
+            type: targetType,
+            mode: 'new',
+            name: (tab.name || 'Session') + ' · ' + label,
+            title: 'demo',
+            alive: true,
+            clonedFrom: { id: tab.id, agent: tab.type, sessionId: nativeId, handoffFile: tab.cwd + '/.cc-web-clones/clone-' + tab.id + '.md' },
+            handoffFile: tab.cwd + '/.cc-web-clones/clone-' + tab.id + '.md',
+            sourceSessionId: nativeId,
+            ...(matchedHarness ? {
+              harnessName: matchedHarness.name,
+              harnessSnapshot: { ...matchedHarness },
+              hasResumeTemplate: !!matchedHarness.resumeTemplate,
+              quickCommands: matchedHarness.quickCommands || [],
+            } : {}),
+          };
+          tabs.push(cloned);
+          return ok(cloned);
+        }
+      }
       if (p.endsWith('/identity')) {
         if (options.identityDelay) await new Promise(resolve => setTimeout(resolve, options.identityDelay));
         if (options.identityFailure) return route.fulfill({ status: options.identityFailure, json: { detail: '尚未识别到原生会话 ID' } });
         const tab = tabs.find(item => item.id === p.split('/')[3]);
         if (!tab) return route.fulfill({ status: 404, json: { detail: 'Window removed' } });
-        const value = tab.type === 'shell' ? 'cc_' + tab.id : tab.type === 'opencode' ? 'ses_123456789abcdef' :
-          tab.type === 'claude' ? '12345678-1234-4234-8234-123456789abc' : '87654321-1234-4234-8234-123456789abc';
-        return ok({ id: tab.id, value, agent: tab.type, kind: tab.type === 'shell' ? 'window' : 'native',
+        const isCustom = /^custom_[a-f0-9]{8}$/.test(tab.type);
+        const value = tab.type === 'shell' ? 'cc_' + tab.id :
+          isCustom ? (tab.customSessionId || 'cc_' + tab.id) :
+          tab.type === 'opencode' ? 'ses_123456789abcdef' :
+          tab.type === 'claude' ? '12345678-1234-4234-8234-123456789abc' :
+          tab.type === 'antigravity' ? 'f7b028ac-282a-4f6d-8dde-0d375ece1eb2' : '87654321-1234-4234-8234-123456789abc';
+        return ok({ id: tab.id, value, agent: tab.type, kind: (tab.type === 'shell' || (isCustom && !tab.customSessionId)) ? 'window' : 'native',
           state: tab.alive ? 'running' : 'stopped', ...options.identityResult });
       }
       if (p.endsWith('/permissions')) {
         if (options.permissionDelay) await new Promise(resolve => setTimeout(resolve, options.permissionDelay));
         const tab = tabs.find(item => item.id === p.split('/')[3]);
         const codex = tab.type === 'codex';
+        const antigravity = tab.type === 'antigravity';
         const groups = codex ? { approval: ['on-request', 'never'], sandbox: ['read-only', 'workspace-write', 'danger-full-access'] } :
+          antigravity ? { mode: ['default', 'accept-edits', 'plan', 'auto', 'bypassPermissions'], sandbox: ['default', 'sandbox'] } :
           { mode: ['default', 'acceptEdits', 'plan', 'dontAsk', 'bypassPermissions'] };
         return ok(options.permissionPreview || { ready: tab.type !== 'opencode', agent: tab.type, running: true,
-          expected: 'permission-challenge-' + tab.id, sessionId: '12345678-1234-4234-8234-123456789abc',
+          expected: 'permission-challenge-' + tab.id, sessionId: antigravity ? 'f7b028ac-282a-4f6d-8dde-0d375ece1eb2' : '12345678-1234-4234-8234-123456789abc',
           reason: tab.type === 'opencode' ? 'OpenCode 权限暂不在网页中覆盖' : undefined,
-          current: { values: codex ? { approval: 'on-request', sandbox: 'workspace-write' } : { mode: 'plan' }, label: codex ? '按需确认 · 工作目录可写' : '计划模式' },
+          current: { values: codex ? { approval: 'on-request', sandbox: 'workspace-write' } : antigravity ? { mode: 'plan', sandbox: 'sandbox' } : { mode: 'plan' },
+            label: codex ? '按需确认 · 工作目录可写' : antigravity ? '规划模式 · 终端沙盒' : '计划模式' },
           options: Object.fromEntries(Object.entries(groups).map(([key, choices]) => [key, choices.map(value => ({ value, label: value }))])) });
+      }
+      if (p.endsWith('/restart/bind') && method === 'POST') {
+        const tab = tabs.find(item => item.id === p.split('/')[3]);
+        tab.customSessionId = body.sessionId;
+        return ok({ ready: true, canBind: false, running: true, agent: tab.type, expected: 'custom-bound-' + tab.id, sessionId: body.sessionId });
       }
       if (p.endsWith('/restart') && method === 'POST') {
         if (options.permissionFailure) return route.abort();
         const tab = tabs.find(item => item.id === p.split('/')[3]);
         return ok({ ...tab, resumed: true });
       }
-      if (p.endsWith('/restart')) return ok({ ready: true, running: false, stopped: true,
-        expected: 'saved-challenge', sessionId: '12345678-1234-4234-8234-123456789abc' });
+      if (p.endsWith('/restart')) {
+        const tab = tabs.find(item => item.id === p.split('/')[3]);
+        if (tab && /^custom_[a-f0-9]{8}$/.test(tab.type)) {
+          if (!tab.customSessionId) return ok({ ready: false, canBind: true, running: true, agent: tab.type, reason: '尚未绑定会话编号' });
+          return ok({ ready: true, canBind: false, running: true, agent: tab.type, expected: 'custom-bound-' + tab.id, sessionId: tab.customSessionId });
+        }
+        return ok({ ready: true, running: false, stopped: true,
+          expected: 'saved-challenge', sessionId: '12345678-1234-4234-8234-123456789abc' });
+      }
       if (p.endsWith('/start')) {
         const tab = tabs.find(item => item.id === p.split('/')[3]);
         if (!tab) return route.fulfill({ status: 404 });

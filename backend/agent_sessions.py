@@ -132,7 +132,9 @@ def native_agent(info):
     if not info:
         return None
     name = info.get("comm", "")
-    if name in {"codex", "claude", "opencode"}:
+    if name == "agy":
+        return "antigravity"
+    if name in {"codex", "claude", "opencode", "antigravity"}:
         return name
     if not re.fullmatch(r"\d+\.\d+\.\d+", name) or not same_process(info):
         return None
@@ -263,6 +265,12 @@ def transcript_exists(record):
         else:
             import opencode_sessions
         return opencode_sessions.exists(record)
+    if record.get("agent") == "antigravity":
+        if __package__:
+            from backend import antigravity_sessions
+        else:
+            import antigravity_sessions
+        return antigravity_sessions.exists(record)
     identifier = conversation_id(record.get("session_id"))
     path = Path(record.get("transcript") or "")
     if not identifier or not path.is_file() or not path.name.endswith(identifier + ".jsonl"):
@@ -357,7 +365,8 @@ def take_restart_plan(agent):
             raise RuntimeError("Native executable changed after preflight")
     for key, val in plan.get("environment", {}).items():
         if (key.startswith("CC_WEB_") or key in {"PATH", "BASH_ENV", "ENV", "HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR",
-                "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG", "OPENCODE_TUI_CONFIG"}) and isinstance(val, str):
+                "ANTIGRAVITY_CLI_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
+                "OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG", "OPENCODE_TUI_CONFIG"}) and isinstance(val, str):
             os.environ[key] = val
     os.chdir(plan["cwd"])
     return plan["args"]
@@ -367,16 +376,22 @@ def record_process(sid, agent, pid, args, cwd, env, root=None, managed=False):
     info = process(pid)
     if not info:
         raise RuntimeError("Unable to identify agent process")
-    home = env.get("CODEX_HOME") if agent == "codex" else env.get("CLAUDE_CONFIG_DIR")
+    home = env.get("CODEX_HOME") if agent == "codex" else env.get("CLAUDE_CONFIG_DIR") if agent == "claude" else None
     if agent == "opencode":
         home = str(Path(env.get("XDG_DATA_HOME") or str(Path(env.get("HOME") or Path.home()) / ".local/share")) / "opencode")
+    elif agent == "antigravity":
+        if __package__:
+            from backend import antigravity_sessions
+        else:
+            import antigravity_sessions
+        home = str(antigravity_sessions.home_dir(env))
     home = home or str(Path(env.get("HOME") or Path.home()) / (".codex" if agent == "codex" else ".claude"))
     record = {"agent": agent, "pid": int(pid), "start": info["start"], "run": uuid.uuid4().hex,
               "args": list(args), "cwd": str(cwd), "home": str(Path(home).expanduser().absolute()),
               "session_id": None, "transcript": None, "hook_seen": False, "managed": managed,
               "launched_at": time.time(), "boot": boot_id()}
-    directory_keys = ("HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
-                      "XDG_STATE_HOME", "OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG", "OPENCODE_TUI_CONFIG")
+    directory_keys = ("HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "ANTIGRAVITY_CLI_HOME", "XDG_CONFIG_HOME",
+                      "XDG_DATA_HOME", "XDG_STATE_HOME", "OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG", "OPENCODE_TUI_CONFIG")
     record["environment"] = {key: env[key] for key in directory_keys if env.get(key)}
     if env.get("CC_WEB_OPENCODE_OBSERVATION"):
         record["environment"].pop("OPENCODE_TUI_CONFIG", None)
@@ -384,6 +399,7 @@ def record_process(sid, agent, pid, args, cwd, env, root=None, managed=False):
     record["environment"].setdefault("HOME", str(base))
     record["environment"].setdefault("CODEX_HOME", str(base / ".codex"))
     record["environment"].setdefault("CLAUDE_CONFIG_DIR", str(base / ".claude"))
+    record["environment"].setdefault("ANTIGRAVITY_CLI_HOME", str(base / ".gemini/antigravity-cli"))
     for key, suffix in (("XDG_CONFIG_HOME", ".config"), ("XDG_DATA_HOME", ".local/share"), ("XDG_STATE_HOME", ".local/state")):
         record["environment"].setdefault(key, str(base / suffix))
     with lock(sid, root=root):
@@ -399,10 +415,15 @@ def interactive(agent, args):
         return False
     if agent == "claude" and any(arg in {"--print", "-p", "--bg", "--background", "--cloud", "--desktop"} for arg in args):
         return False
+    if agent == "antigravity" and any(
+        arg in {"--print", "-p", "--prompt"} or arg.startswith(("--print=", "--prompt=")) for arg in args
+    ):
+        return False
     # Only foreground interactive invocations can replace the window's identity.
     commands = {"codex": {"exec", "e", "review", "debug", "login", "logout", "mcp", "plugin", "features", "sandbox", "completion", "app-server", "doctor", "update", "upgrade", "apply", "a", "archive", "cloud", "help", "agents", "queue", "remote-control"},
                 "claude": {"auth", "mcp", "plugin", "install", "update", "upgrade", "doctor", "agents", "attach", "logs", "stop", "kill", "rm", "respawn", "setup-token"},
-                "opencode": {"completion", "acp", "mcp", "attach", "run", "debug", "providers", "auth", "agent", "upgrade", "uninstall", "serve", "web", "models", "stats", "export", "import", "github", "pr", "session", "plugin", "plug", "db"}}
+                "opencode": {"completion", "acp", "mcp", "attach", "run", "debug", "providers", "auth", "agent", "upgrade", "uninstall", "serve", "web", "models", "stats", "export", "import", "github", "pr", "session", "plugin", "plug", "db"},
+                "antigravity": {"acp", "agent", "agents", "auth", "changelog", "help", "install", "login", "logout", "mcp", "mic-serve", "models", "plugin", "plugins", "remote-control", "update", "version"}}
     if __package__:
         from backend.terminal_launch import _positional_commands
     else:
@@ -414,7 +435,7 @@ def interactive(agent, args):
 def prepare_launch(agent, args):
     sid = os.environ.get("CC_WEB_SESSION_ID", "")
     root = os.environ.get("CC_WEB_AGENT_RUNTIME_DIR", "")
-    if (agent not in {"codex", "claude", "opencode"} or not SID_RE.fullmatch(sid) or not root
+    if (agent not in {"codex", "claude", "opencode", "antigravity"} or not SID_RE.fullmatch(sid) or not root
             or not interactive(agent, args) or not os.isatty(0)
             or os.tcgetpgrp(0) != os.getpgrp()):
         return list(args)
@@ -541,6 +562,12 @@ def watch(sid, run, root):
             else:
                 import opencode_sessions
             opencode_sessions.refresh(sid, record, root)
+        elif record["agent"] == "antigravity":
+            if __package__:
+                from backend import antigravity_sessions
+            else:
+                import antigravity_sessions
+            antigravity_sessions.refresh(sid, record, root)
         time.sleep(.5)
     path = runtime_dir(root) / (sid + "-" + run + "-settings.json")
     path.unlink(missing_ok=True)

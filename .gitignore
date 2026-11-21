@@ -17,6 +17,7 @@ caddy
 
 .cc-web-images/
 .cc-web-uploads/
+.cc-web-clones/
 .cc-web-*.json
 .cc-web-token
 backups/

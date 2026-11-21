@@ -72,4 +72,9 @@ def status(sid, alive, record=None):
         activity = _codex(record)
         if activity:
             return activity
+    if record.get("agent") == "antigravity":
+        from backend import antigravity_sessions
+        activity = antigravity_sessions.activity(record, _started(record), _cache)
+        if activity:
+            return activity
     return {"phase": "online", "source": "native-process", "updatedAt": None}

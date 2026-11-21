@@ -132,7 +132,7 @@ class ScrollState:
 
 
 def _foreground_is_codex(tty: str) -> bool:
-    """Detect a native Codex child behind a shell/node wrapper, not a background job."""
+    """Detect a native fullscreen TUI child (Codex / Antigravity) behind a wrapper."""
     if not tty.startswith("/dev/pts/") or not tty[len("/dev/pts/"):].isdigit():
         return False
     try:
@@ -145,7 +145,7 @@ def _foreground_is_codex(tty: str) -> bool:
         for line in result.stdout.splitlines():
             fields = line.split()
             if (len(fields) == 3 and fields[0].isdigit() and int(fields[0]) > 0
-                    and fields[0] == fields[1] and fields[2] == "codex"):
+                    and fields[0] == fields[1] and fields[2] in {"codex", "agy", "antigravity"}):
                 return True
     except (OSError, subprocess.TimeoutExpired):
         pass
@@ -156,9 +156,10 @@ def scroll_session(name: str, lines: int, state: ScrollState = None, row: int = 
     """Scroll the history owned by the pane's current foreground program.
 
     Negative lines scroll up into history, positive lines scroll back down.
-    Inline programs use tmux history. Fullscreen Codex owns its transcript and
-    needs native wheel events instead; tmux copy-mode only sees a screen snapshot.
-    Keep state for the lifetime of a connection to accumulate sub-step movement.
+    Inline programs use tmux history. Fullscreen Codex/Antigravity own their
+    transcript and need native wheel events instead; tmux copy-mode only sees a
+    screen snapshot. Keep state for the lifetime of a connection to accumulate
+    sub-step movement.
     """
     try:
         n = int(lines)
@@ -169,16 +170,17 @@ def scroll_session(name: str, lines: int, state: ScrollState = None, row: int = 
     count = min(200, max(1, abs(n)))
     metadata = _tmux([
         "display-message", "-p", "-t", name,
-        "#{alternate_on}\t#{pane_mode}\t#{pane_current_command}\t#{pane_height}\t#{pane_tty}",
+        "#{alternate_on}\t#{pane_mode}\t#{pane_current_command}\t#{pane_height}\t#{pane_tty}\t#{@alt_scroll}",
     ])
     if metadata.returncode != 0:
         return False
     fields = metadata.stdout.strip("\r\n").split("\t")
-    if len(fields) not in (4, 5):
+    if len(fields) not in (4, 5, 6):
         return False
     alternate, mode, command, height = fields[:4]
-    tty = fields[4] if len(fields) == 5 else ""
-    if alternate == "1" and (command == "codex" or _foreground_is_codex(tty)):
+    tty = fields[4] if len(fields) >= 5 else ""
+    alt_scroll = fields[5] if len(fields) >= 6 else ""
+    if alternate == "1" and (command in {"codex", "agy", "antigravity"} or alt_scroll == "1" or _foreground_is_codex(tty)):
         if mode and mode != "copy-mode":
             return False
         if mode == "copy-mode" and not exit_copy_mode(name):

@@ -27,7 +27,8 @@ else:
     import agent_sessions as sessions
     import shared_install as shared
 
-AGENTS = ("codex", "claude", "opencode")
+UPDATABLE_AGENTS = ("codex", "claude", "opencode")
+AGENTS = (*UPDATABLE_AGENTS, "antigravity")
 VERSION = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)\Z")
 MAX_DOWNLOAD = 512 * 1024 * 1024
 CACHE_SECONDS = 600
@@ -44,7 +45,9 @@ class UpdateError(RuntimeError):
 
 
 def _agent(value):
-    if value not in AGENTS:
+    if value == "antigravity":
+        raise UpdateError("Antigravity 请使用原生命令 agy update 更新", 400)
+    if value not in UPDATABLE_AGENTS:
         raise UpdateError("不支持的终端程序", 400)
     return value
 
@@ -73,7 +76,8 @@ def version_key(value):
 
 
 def selected_binary(agent, fallback, root=None):
-    _agent(agent)
+    if agent not in AGENTS:
+        raise UpdateError("不支持的终端程序", 400)
     # Version records are audit/rollback data, no longer a second executable selector.
     if not fallback or not Path(fallback).is_file() or not os.access(fallback, os.X_OK):
         raise UpdateError("共享程序入口不可用，不会静默切换到另一套程序")
@@ -82,11 +86,12 @@ def selected_binary(agent, fallback, root=None):
 
 def _probe_env(temporary):
     return {"PATH": os.environ.get("PATH", os.defpath), "HOME": temporary,
-            "CODEX_HOME": temporary, "CLAUDE_CONFIG_DIR": temporary,
+            "CODEX_HOME": temporary, "CLAUDE_CONFIG_DIR": temporary, "ANTIGRAVITY_CLI_HOME": temporary,
             "XDG_CONFIG_HOME": temporary, "XDG_DATA_HOME": temporary, "XDG_STATE_HOME": temporary,
             "DISABLE_AUTOUPDATER": "1", "DISABLE_TELEMETRY": "1",
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "OPENCODE_DISABLE_AUTOUPDATE": "true",
-            "OPENCODE_DISABLE_MODELS_FETCH": "true", "OPENCODE_DISABLE_DEFAULT_PLUGINS": "true"}
+            "OPENCODE_DISABLE_MODELS_FETCH": "true", "OPENCODE_DISABLE_DEFAULT_PLUGINS": "true",
+            "AGY_CLI_DISABLE_AUTO_UPDATE": "1"}
 
 
 def _stat(path):
@@ -105,7 +110,8 @@ def _probe(path, identity, agent):
     text = result.stdout.strip()
     patterns = {"codex": r"codex(?:-cli)?\s+(\d+\.\d+\.\d+(?:-[\w.-]+)?)",
                 "claude": r"(\d+\.\d+\.\d+(?:-[\w.-]+)?)(?:\s+\(Claude Code\))?",
-                "opencode": r"(?:opencode\s+)?(\d+\.\d+\.\d+(?:-[\w.-]+)?)"}
+                "opencode": r"(?:opencode\s+)?(\d+\.\d+\.\d+(?:-[\w.-]+)?)",
+                "antigravity": r"(?:(?:agy|antigravity)(?:\s+version)?\s+)?(\d+\.\d+\.\d+(?:-[\w.-]+)?)"}
     match = re.fullmatch(patterns[agent], text)
     return match.group(1) if match else None
 
@@ -127,7 +133,7 @@ def running_version(sid):
             return {"agent": None, "version": None, "state": "idle", "reason": "当前没有运行原生终端程序"}
         executable = f"/proc/{foreground['pid']}/exe"
         name = Path(os.readlink(executable).removesuffix(" (deleted)")).name
-        native_name = name in {foreground["comm"], "claude-code", "codex-cli"} or (
+        native_name = name in {foreground["comm"], "agy", "claude-code", "codex-cli"} or (
             foreground["comm"] == "claude" and version_key(name) is not None)
         if not native_name:
             return {"agent": foreground["comm"], "version": None, "state": "running", "reason": "无法确认运行中程序的版本"}
@@ -320,10 +326,19 @@ def overview(sid=None, check=False):
         except UpdateError:
             local = None
             install_error = "共享安装不可用，请检查原生程序入口"
+        current = running.get("version") if running.get("agent") == agent else None
+        if agent not in UPDATABLE_AGENTS:
+            rows.append({"agent": agent, "installed": local, "latest": None, "running": current,
+                         "runningStatus": "unknown", "status": "unknown",
+                         "checkedAt": None, "checkId": None,
+                         "error": install_error,
+                         "note": "" if install_error else "通过原生命令 agy update 检查与更新",
+                         "canUpdate": False, "installation": "shared", "managed": False,
+                         "canRollback": False, "selectionId": "", "job": {}, "jobSuperseded": False})
+            continue
         catalog = check_latest(agent) if check else _load(agent, ".catalog.json")
         fresh = time.time() - catalog.get("checkedAt", 0) < CACHE_SECONDS
         latest = catalog.get("version") if fresh and not catalog.get("error") else None
-        current = running.get("version") if running.get("agent") == agent else None
         try:
             _platform(agent)
             supported = True

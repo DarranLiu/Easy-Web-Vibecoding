@@ -69,6 +69,8 @@ CC_WEB_DEFAULT_DIR=/home/your-user/projects
 | `CC_WEB_CLAUDE` | Path to the Claude Code executable. |
 | `CC_WEB_CODEX` | Path to the Codex executable. |
 | `CC_WEB_OPENCODE` | Path to the OpenCode executable. |
+| `CC_WEB_ANTIGRAVITY` | Path to `agy`; install and authenticate separately. Updates use `agy update`. |
+| `CC_WEB_CUSTOM_HARNESSES` | Private JSON file for custom CLI presets; defaults to `~/.cache/cc-web-terminal/custom-harnesses.json`. |
 | `CC_WEB_CODEX_MODEL_CATALOG` | Defaults to `auto`: refresh from the selected Codex executable on launch. An explicit JSON path overrides this; an empty string disables the override. |
 | `CC_WEB_UPLOAD_DIR` | Reference-file cache inside the file allowlist; defaults to `.cc-web-uploads` under `CC_WEB_DEFAULT_DIR`. Keep it outside Git. |
 | `CC_WEB_CODEX_STATUS_LINE` | Comma-separated items for the native Codex status line. |

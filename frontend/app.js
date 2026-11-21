@@ -247,7 +247,7 @@ function setButtonBusy(button, busy) {
 // Fluent-style tooltips for icon-only commands. Native titles are promoted on
 // first use so the tooltip can be positioned inside the viewport.
 const tooltip = document.getElementById("tooltip");
-const TOOLTIP_TARGETS = ".tb-btn,.hdr-btn,.icon-btn,.ws-icon,.mini,.icon-btn-sm,.group-rename,.group-del,.pane-x,.pane-swap,.pane-restart,.quota-battery,.toolbar-btn[aria-label]";
+const TOOLTIP_TARGETS = ".tb-btn,.hdr-btn,.icon-btn,.ws-icon,.mini,.icon-btn-sm,.group-rename,.group-del,.pane-x,.pane-swap,.pane-restart,.pane-clone,.quota-battery,.toolbar-btn[aria-label]";
 let tooltipTimer = null;
 let tooltipOwner = null;
 let keyboardNavigation = false;
@@ -490,7 +490,25 @@ function tabBasename(p) { if (!p) return "?"; const s = p.replace(/\/+$/, "").sp
 function getCollapsed() { try { return JSON.parse(localStorage.getItem("cc_collapsed") || "{}"); } catch (e) { return {}; } }
 function toggleCollapsed(cwd) { const c = getCollapsed(); c[cwd] = !c[cwd]; localStorage.setItem("cc_collapsed", JSON.stringify(c)); }
 function tabName(t) { return t.name || ("cc_" + t.id); }
-function typeLabel(ty) { return ty === "opencode" ? "OpenCode" : ty === "codex" ? "Codex" : ty === "shell" ? "终端" : "Claude"; }
+const RESUMABLE_AGENTS = ["codex", "claude", "antigravity", "opencode"];
+function isCustomHarness(ty) { return typeof ty === "string" && /^custom_[a-f0-9]{8}$/.test(ty); }
+function customHarnessOf(ty, tab) {
+  if (!isCustomHarness(ty)) return null;
+  return (state.harnesses || []).find(h => h.id === ty) || (tab?.harnessSnapshot ? Object.assign({ id: ty }, tab.harnessSnapshot) : null);
+}
+function isResumableTab(tab) {
+  if (!tab) return false;
+  const agent = tab.resumeAgent || tab.type;
+  if (RESUMABLE_AGENTS.includes(agent)) return true;
+  return isCustomHarness(agent) && !!(tab.hasResumeTemplate || customHarnessOf(agent, tab)?.resumeTemplate);
+}
+function typeLabel(ty, tab) {
+  if (isCustomHarness(ty)) {
+    const matched = tab || (state.tabs || []).find(t => t.type === ty && t.harnessName);
+    return tab?.harnessName || customHarnessOf(ty, tab)?.name || matched?.harnessName || "自定义";
+  }
+  return ty === "opencode" ? "OpenCode" : ty === "codex" ? "Codex" : ty === "antigravity" ? "Antigravity" : ty === "shell" ? "终端" : "Claude";
+}
 function saveActiveId(id) {
   if (!id) return;
   localStorage.setItem("cc_active_id", id);
@@ -627,7 +645,7 @@ function chatItem(t) {
   const actions = item.querySelector(".chat-actions");
   actions.appendChild(mini("✎", "", () => renameTab(t), "改名"));
   actions.appendChild(mini("⤴", "", () => moveTab(t), "移动到分组"));
-  if (["codex", "claude", "opencode"].includes(t.resumeAgent || t.type)) {
+  if (RESUMABLE_AGENTS.includes(t.resumeAgent || t.type)) {
     const restart = mini("", "", () => requestRestartTab(t), "重启并恢复原会话");
     setCommandIcon(restart, "RotateCw");
     restart.disabled = restartRequests.has(t.id);
@@ -1035,42 +1053,43 @@ async function deleteEntry(e) {
   catch (err) { showToast("删除失败 · " + err.message); }
 }
 let sessionLaunchBusy = false;
+async function launchFromModeButton(b) {
+  if (sessionLaunchBusy) return;
+  const cwd = document.getElementById("mode-row").dataset.cwd;
+  if (!cwd) return;
+  const context = dirLaunchContext;
+  const buttons = Array.from(document.querySelectorAll(".mode-btn"));
+  const originalLabel = b.textContent;
+  sessionLaunchBusy = true;
+  buttons.forEach((button) => { button.disabled = true; });
+  setButtonBusy(b, true);
+  b.textContent = "正在创建";
+  let created = false;
+  try {
+    const tab = await api("/api/sessions", { method: "POST", body: JSON.stringify({ cwd, type: b.dataset.type || "claude", mode: b.dataset.mode || "new" }) }, 0);
+    created = true;
+    await closeDirModal(true);
+    if (!context) {
+      state.activeId = tab.id;
+      saveActiveId(tab.id);
+      attachTerminal(tab);
+    }
+    await loadTabs();
+    await window.ccWorkspace?.terminalCreated(tab);
+    if (context) await context.onCreated(tab);
+    closeDrawer();
+  } catch (e) {
+    showToast((created ? "终端已创建，界面更新失败，请刷新列表 · " : e.name === "TypeError" ? "创建结果未确认，请先刷新会话列表再重试 · " : "创建失败 · ") + e.message);
+  }
+  finally {
+    sessionLaunchBusy = false;
+    buttons.forEach((button) => { button.disabled = false; });
+    setButtonBusy(b, false);
+    b.textContent = originalLabel;
+  }
+}
 document.querySelectorAll(".mode-btn").forEach((b) => {
-  b.onclick = async () => {
-    if (sessionLaunchBusy) return;
-    const cwd = document.getElementById("mode-row").dataset.cwd;
-    if (!cwd) return;
-    const context = dirLaunchContext;
-    const buttons = Array.from(document.querySelectorAll(".mode-btn"));
-    const originalLabel = b.textContent;
-    sessionLaunchBusy = true;
-    buttons.forEach((button) => { button.disabled = true; });
-    setButtonBusy(b, true);
-    b.textContent = "正在创建";
-    let created = false;
-    try {
-      const tab = await api("/api/sessions", { method: "POST", body: JSON.stringify({ cwd, type: b.dataset.type || "claude", mode: b.dataset.mode || "new" }) }, 0);
-      created = true;
-      await closeDirModal(true);
-      if (!context) {
-        state.activeId = tab.id;
-        saveActiveId(tab.id);
-        attachTerminal(tab);
-      }
-      await loadTabs();
-      await window.ccWorkspace?.terminalCreated(tab);
-      if (context) await context.onCreated(tab);
-      closeDrawer();
-    } catch (e) {
-      showToast((created ? "终端已创建，界面更新失败，请刷新列表 · " : e.name === "TypeError" ? "创建结果未确认，请先刷新会话列表再重试 · " : "创建失败 · ") + e.message);
-    }
-    finally {
-      sessionLaunchBusy = false;
-      buttons.forEach((button) => { button.disabled = false; });
-      setButtonBusy(b, false);
-      b.textContent = originalLabel;
-    }
-  };
+  b.onclick = () => launchFromModeButton(b);
 });
 
 // ---- open / restart a tab --------------------------------------------------
@@ -1084,11 +1103,16 @@ function updateCopySessionIdControl() {
 function updateRestartControls() {
   updateCopySessionIdControl();
   renderAllCodexUsage();
-  const supported = tab => tab && ["codex", "claude", "opencode"].includes(tab.resumeAgent || tab.type);
+  const supported = tab => isResumableTab(tab);
   for (const pane of panes) {
+    const busy = !!(pane.tab && restartRequests.has(pane.tab.id));
+    const cloneBtn = pane.el.querySelector(".pane-clone");
+    if (cloneBtn) {
+      cloneBtn.classList.toggle("hidden", !pane.tab);
+      cloneBtn.disabled = !pane.tab || busy;
+    }
     const button = pane.el.querySelector(".pane-restart");
     if (!button) continue;
-    const busy = !!(pane.tab && restartRequests.has(pane.tab.id));
     button.classList.toggle("hidden", !supported(pane.tab));
     button.disabled = !supported(pane.tab) || busy;
     button.setAttribute("aria-busy", String(busy));
@@ -1104,6 +1128,7 @@ function updateRestartControls() {
   updateInterruptControl();
   updateQuickCommandState();
   window.ccPermissions?.sync();
+  window.ccClone?.sync();
 }
 function updateInterruptControl() {
   const button = document.getElementById("btn-interrupt"), p = active;
@@ -1114,7 +1139,7 @@ async function requestInterruptActive() {
   if (interruptPending || !term || !id || p.dead || ws?.readyState !== 1 || restartRequests.has(id)) return;
   interruptPending = true; updateInterruptControl();
   try {
-    if (!(await uiDialog({ title: "中断「" + tabName(p.tab) + "」", message: "向当前程序发送一次 Ctrl+C，可能取消正在执行的任务或退出 Codex / Claude Code。不会终止 tmux 会话。",
+    if (!(await uiDialog({ title: "中断「" + tabName(p.tab) + "」", message: "向当前程序发送一次 Ctrl+C，可能取消正在执行的任务或退出 Codex / Claude Code / Antigravity。不会终止 tmux 会话。",
       okLabel: "发送中断", destructive: true, icon: "!" }))) return;
     if (active !== p || !panes.includes(p) || p.term !== term || p.ws !== ws || p.gen !== gen || p.tab?.id !== id || p.dead || ws.readyState !== 1 || restartRequests.has(id)) {
       showToast("窗口或连接已变化，中断已取消"); return;
@@ -1132,7 +1157,7 @@ function restartRequestId() {
   return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
 }
 async function requestRestartTab(tab) {
-  if (!tab || !["codex", "claude", "opencode"].includes(tab.resumeAgent || tab.type) || restartRequests.has(tab.id)) return;
+  if (!tab || !isResumableTab(tab) || restartRequests.has(tab.id)) return;
   const id = tab.id, name = tabName(tab), pane = paneOfTab(id), generation = pane && pane.gen;
   const targetUnchanged = () => !pane || (panes.includes(pane) && pane.gen === generation && pane.tab?.id === id);
   restartRequests.set(id, "checking");
@@ -1142,7 +1167,7 @@ async function requestRestartTab(tab) {
     let preview = await api("/api/sessions/" + id + "/restart", {}, 0);
     if (!targetUnchanged()) { showToast("窗口已切换，重启已取消"); return; }
     if (preview.canBind && !preview.ready) {
-      const identifier = await uiPrompt("绑定「" + name + "」的原会话" + (preview.agent === "opencode" ? "编号" : " UUID"), "", "i");
+      const identifier = await uiPrompt("绑定「" + name + "」的原会话" + (preview.agent === "opencode" || isCustomHarness(preview.agent) ? "编号" : " UUID"), "", "i");
       if (identifier === null || !identifier.trim() || !targetUnchanged()) return;
       preview = await api("/api/sessions/" + id + "/restart/bind", {
         method: "POST", body: JSON.stringify({ sessionId: identifier.trim() }),
@@ -1195,9 +1220,14 @@ async function openTab(tab) {
     if (!t.alive) {
       const unchanged = () => mobile === mqMobile.matches && active === targetPane && active?.gen === targetGeneration;
       try {
-        if (window.ccRecovery && ["codex", "claude", "opencode"].includes(tab.resumeAgent || tab.type)) t = await window.ccRecovery.start(tab, unchanged);
+        if (window.ccRecovery && RESUMABLE_AGENTS.includes(tab.resumeAgent || tab.type)) t = await window.ccRecovery.start(tab, unchanged);
         else {
-          if (!(await uiConfirm("启动「" + tabName(tab) + "」？", "将在原目录启动终端。")) || !unchanged()) return false;
+          const customMsg = isCustomHarness(tab.type)
+            ? (tab.customSessionId && isResumableTab(tab)
+              ? "将在原目录按已绑定会话编号「" + tab.customSessionId + "」恢复启动。"
+              : "将在原目录重新运行「" + typeLabel(tab.type, tab) + "」启动命令。")
+            : "将在原目录启动终端。";
+          if (!(await uiConfirm("启动「" + tabName(tab) + "」？", customMsg)) || !unchanged()) return false;
           t = await api("/api/sessions/" + tab.id + "/start", { method: "POST" });
         }
         if (!t) return false;
@@ -1343,6 +1373,15 @@ const QUICK_COMMANDS = {
     { command: "/status", label: "状态", icon: "Info" },
     { command: "/", label: "全部命令", icon: "List" },
   ],
+  antigravity: [
+    { command: "/model", label: "模型", icon: "Cpu" },
+    { command: "/plan", label: "计划", icon: "ListChecks" },
+    { command: "/boost", label: "深度思考", icon: "Zap" },
+    { command: "/compact", label: "压缩上下文", icon: "Minimize2" },
+    { command: "/status", label: "状态", icon: "Info" },
+    { command: "/help", label: "帮助", icon: "CircleHelp" },
+    { command: "/", label: "全部命令", icon: "List" },
+  ],
   opencode: [
     { command: "/models", label: "模型", icon: "Cpu" },
     { command: "/help", label: "帮助", icon: "CircleHelp" },
@@ -1350,7 +1389,14 @@ const QUICK_COMMANDS = {
   ],
 };
 let quickCommandTarget = null;
-function commandsForPane(pane) { return pane && pane.tab ? QUICK_COMMANDS[pane.tab.type] || [] : []; }
+function commandsForPane(pane) {
+  if (!pane || !pane.tab) return [];
+  if (isCustomHarness(pane.tab.type)) {
+    const raw = pane.tab.quickCommands || customHarnessOf(pane.tab.type, pane.tab)?.quickCommands || [];
+    return raw.map(item => ({ command: item.command, label: item.label || item.command, icon: "Terminal" }));
+  }
+  return QUICK_COMMANDS[pane.tab.type] || [];
+}
 function quickTargetValid(target) {
   return !!(target && active && target.pane === active && target.gen === active.gen && target.ws === active.ws &&
     active.term && !active.dead && !active.closedByUser && active.ws && active.ws.readyState === 1 &&
@@ -1732,8 +1778,12 @@ function sendResize(pane) {
 
 function paneHeader(p) {
   const disp = p.tab ? (p.tab.name || p.tab.title || ("cc_" + p.tab.id)) : "空白分屏";
+  const agent = p.tab ? (p.tab.resumeAgent || p.tab.type || "shell") : "empty";
+  p.el.dataset.agent = agent;
   const nm = p.el.querySelector(".pane-name");
   if (nm) { nm.textContent = disp; nm.title = p.tab ? ("cc_" + p.tab.id + " · " + (p.tab.cwd || "")) : ""; }
+  const badge = p.el.querySelector(".pane-agent");
+  if (badge) { badge.textContent = p.tab ? typeLabel(agent, p.tab) : ""; badge.hidden = !p.tab; }
 }
 
 // One account-wide limit in the toolbar, only for the focused Codex pane. The backend
@@ -1906,21 +1956,26 @@ function swapPanes(i, j) {
 function makePane() {
   const el = document.createElement("div");
   el.className = "pane";
+  el.dataset.agent = "empty";
   el.innerHTML =
     '<div class="pane-bar" draggable="true" title="拖动此栏可与其它格交换位置">' +
-    '<span class="status-dot grey"></span><span class="pane-name">空白分屏</span>' +
+    '<span class="status-dot grey"></span><span class="pane-name">空白分屏</span><span class="pane-agent" hidden></span>' +
     '<span class="pane-conn">—</span>' +
     '<button class="pane-expand" title="放大此窗" aria-label="放大此窗" aria-pressed="false">⛶</button>' +
+    '<button class="pane-clone hidden" title="克隆上下文到新窗口（支持跨 Agent）" aria-label="克隆上下文到新窗口"></button>' +
     '<button class="pane-restart hidden" title="重启并恢复原会话" aria-label="重启并恢复原会话"></button>' +
     '<button class="pane-swap" title="与下一格交换位置">⇄</button>' +
     '<button class="pane-x" title="关闭此分屏（后台继续运行）" aria-label="关闭此分屏">✕</button></div>' +
     '<div class="pane-host"></div>';
   setCommandIcon(el.querySelector(".pane-expand"), "Maximize2");
+  setCommandIcon(el.querySelector(".pane-clone"), "CopyPlus");
   setCommandIcon(el.querySelector(".pane-restart"), "RotateCw");
   setCommandIcon(el.querySelector(".pane-swap"), "ArrowLeftRight");
   setCommandIcon(el.querySelector(".pane-x"), "X");
   const p = { el, host: el.querySelector(".pane-host"), term: null, fit: null, ws: null, tab: null, dead: false, closedByUser: false, gen: 0, _reconnectTimer: null, _disposeWheel: null, _disposeIme: null };
   el.querySelector(".pane-expand").onclick = e => { e.stopPropagation(); togglePaneMaximized(p); };
+  el.querySelector(".pane-clone").onclick = e => { e.stopPropagation(); if (p.tab?.id) window.ccClone?.open(p.tab.id); };
+  el.querySelector(".pane-clone").addEventListener("mousedown", e => e.stopPropagation());
   el.querySelector(".pane-restart").onclick = e => { e.stopPropagation(); requestRestartTab(p.tab); };
   el.querySelector(".pane-restart").addEventListener("mousedown", e => e.stopPropagation());
   el.querySelector(".pane-x").onclick = (e) => { e.stopPropagation(); closePane(p); };
@@ -1969,6 +2024,9 @@ function makePane() {
   return p;
 }
 function showPaneEmpty(p) {
+  p.el.dataset.agent = "empty";
+  const badge = p.el.querySelector(".pane-agent");
+  if (badge) { badge.textContent = ""; badge.hidden = true; }
   p.host.innerHTML = '<div class="pane-empty"><div class="big">＋</div><div>点这里,或从左侧列表选一个终端</div></div>';
   const ph = p.host.querySelector(".pane-empty");
   if (ph) ph.onclick = () => { focusPane(p, false); window.ccWorkspace ? window.ccWorkspace.openSplitPicker() : openDirModal(); };
@@ -3119,13 +3177,27 @@ async function ensureCookieSession() {
   } catch (e) {}
 }
 async function loadConfig() {
-  try { const c = await api("/api/config"); state.defaultDir = c.defaultDir || ""; state.types = c.types || {}; applyTypeAvail(); } catch (e) {}
+  try {
+    const c = await api("/api/config");
+    state.defaultDir = c.defaultDir || "";
+    state.types = c.types || {};
+    state.harnesses = Array.isArray(c.harnesses) ? c.harnesses : [];
+    applyTypeAvail();
+    window.ccHarnesses?.renderModeButtons();
+  } catch (e) {}
 }
 function applyTypeAvail() {
   const cx = document.getElementById("mode-codex");
   if (cx) cx.style.display = (state.types && state.types.codex === true) ? "" : "none";
   const oc = document.getElementById("mode-opencode");
   if (oc) oc.style.display = (state.types && state.types.opencode === true) ? "" : "none";
+  for (const agent of ["claude", "antigravity", "codex", "opencode"]) {
+    const ok = state.types && Object.prototype.hasOwnProperty.call(state.types, agent)
+      ? state.types[agent] === true : (agent === "claude" || agent === "antigravity");
+    const group = document.querySelector('.mode-group[data-agent="' + agent + '"]');
+    if (group) group.style.display = ok ? "" : "none";
+    document.querySelectorAll('.mode-btn[data-type="' + agent + '"]').forEach(btn => { btn.style.display = ok ? "" : "none"; });
+  }
 }
 // ---- copy ------------------------------------------------------------------
 // xterm paints the selection onto a canvas, so it is NOT a DOM selection and the
@@ -3173,7 +3245,9 @@ async function copyActiveSessionId() {
   const identity = api("/api/sessions/" + encodeURIComponent(sid) + "/identity", { cache: "no-store", signal: controller.signal }, 0).then(data => {
     const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     const valid = data?.kind === "window" ? data.value === "cc_" + sid : data?.kind === "native" && (
-      data.agent === "opencode" ? /^ses_[a-zA-Z0-9]{8,64}$/.test(data.value) : ["codex", "claude"].includes(data.agent) && uuid.test(data.value));
+      data.agent === "opencode" ? /^ses_[a-zA-Z0-9]{8,64}$/.test(data.value) :
+      isCustomHarness(data.agent) ? /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/.test(data.value) :
+      ["codex", "claude", "antigravity"].includes(data.agent) && uuid.test(data.value));
     if (data?.id !== sid || !valid || !["running", "stopped", "pending"].includes(data.state)) throw new Error("会话 ID 无效，未复制任何内容");
     return data;
   });

@@ -16,6 +16,7 @@ test.beforeAll(async () => {
   isolatedEnv = { HOME: home, CODEX_HOME: path.join(home, '.codex'),
     XDG_CONFIG_HOME: path.join(home, '.config'), XDG_DATA_HOME: path.join(home, '.local/share'),
     XDG_STATE_HOME: path.join(home, '.local/state'), CLAUDE_CONFIG_DIR: path.join(home, '.claude'),
+    ANTIGRAVITY_CLI_HOME: path.join(home, '.gemini/antigravity-cli'),
     PATH: process.env.PATH || '/usr/bin:/bin', TMUX: '', TMUX_TMPDIR: tmuxRoot,
     CC_WEB_AUTH: '1', CC_WEB_TOKEN: testToken, CC_WEB_ROOTS: work, CC_WEB_DEFAULT_DIR: work,
     CC_WEB_UPLOAD_DIR: path.join(work, '.cc-web-uploads'), CC_WEB_STORE: path.join(root, 'tabs.json'),
@@ -23,7 +24,7 @@ test.beforeAll(async () => {
     CC_WEB_AGENT_UPDATE_DIR: path.join(root, 'updates'), CC_WEB_TERMINAL_LAUNCHER_DIR: path.join(root, 'launchers'),
     CC_WEB_CODEX_MODEL_CATALOG: '', LANG: 'C.UTF-8', TERM: 'xterm-256color', BASH_ENV: '', ENV: '' };
   // A shell-only fresh install must work even on a developer machine with CLIs.
-  for (const agent of ['CODEX', 'CLAUDE', 'OPENCODE']) isolatedEnv['CC_WEB_' + agent] = path.join(root, 'not-installed', agent.toLowerCase());
+  for (const agent of ['CODEX', 'CLAUDE', 'OPENCODE', 'ANTIGRAVITY']) isolatedEnv['CC_WEB_' + agent] = path.join(root, 'not-installed', agent.toLowerCase());
   const port = await new Promise((resolve, reject) => {
     const listener = net.createServer();
     listener.once('error', reject);
@@ -58,8 +59,9 @@ test.afterAll(async () => {
 test('real API moves workspace membership without stopping a shell', async ({ page }) => {
   await page.request.post(base + '/api/login', {data:{token:testToken}});
   const config = await (await page.request.get(base + '/api/config')).json();
-  expect(config.types).toEqual({ shell: true, codex: false, claude: false, opencode: false });
-  for (const type of ['codex', 'claude', 'opencode']) {
+  expect(config.types).toEqual({ shell: true, codex: false, claude: false, opencode: false, antigravity: false });
+  expect(config.harnesses).toEqual([]);
+  for (const type of ['codex', 'claude', 'opencode', 'antigravity']) {
     const missing = await page.request.post(base + '/api/sessions', { data: { type, cwd: work } });
     expect(missing.status(), await missing.text()).toBe(503);
   }

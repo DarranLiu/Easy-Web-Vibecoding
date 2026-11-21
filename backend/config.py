@@ -72,6 +72,14 @@ OPENCODE_BIN = (
 )
 
 
+_ANTIGRAVITY_USER_BIN = Path.home() / ".local" / "bin" / "agy"
+ANTIGRAVITY_BIN = (
+    os.environ.get("CC_WEB_ANTIGRAVITY")
+    or shutil.which("agy")
+    or (str(_ANTIGRAVITY_USER_BIN) if _ANTIGRAVITY_USER_BIN.is_file() else "agy")
+)
+
+
 def _bin_ok(b: str) -> bool:
     if not b:
         return False
@@ -83,3 +91,4 @@ def _bin_ok(b: str) -> bool:
 CLAUDE_OK = _bin_ok(CLAUDE_BIN)
 CODEX_OK = _bin_ok(CODEX_BIN)
 OPENCODE_OK = _bin_ok(OPENCODE_BIN)
+ANTIGRAVITY_OK = _bin_ok(ANTIGRAVITY_BIN)

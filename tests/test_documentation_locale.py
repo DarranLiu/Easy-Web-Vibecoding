@@ -4,27 +4,11 @@ from pathlib import Path
 
 SCREENSHOTS = (
     "workspace.png",
-    "screens.png",
-    "session-lookup.png",
-    "permissions.png",
-    "reference-files.png",
-    "workspace-git.png",
+    "session-clone.png",
+    "custom-harnesses.png",
     "updates.png",
-    "restart.png",
-    "workspace-files.png",
-    "mobile-recent.png",
-    "mobile-commands.png",
-    "codex-usage.png",
-    "connections.png",
-    "copy-text.png",
-    "desktop-split.png",
     "file-preview.png",
-    "files.png",
-    "mobile-terminal.png",
-    "new-terminal.png",
-    "resources-gpu.png",
-    "resources-storage.png",
-    "send-image.png",
+    "mobile-commands.png",
 )
 
 

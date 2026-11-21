@@ -1,0 +1,222 @@
+/* v136: Custom Harness modal and semantic agent badge tokens  */
+:root, [data-theme="light"] {
+  --ag-custom-fg: #6b21a8;
+  --ag-custom-bg: #faf5ff;
+  --ag-custom-bd: #e9d5ff;
+}
+[data-theme="dark"] {
+  --ag-custom-fg: #d8b4fe;
+  --ag-custom-bg: #271736;
+  --ag-custom-bd: #6b21a8;
+}
+[data-agent="custom"],
+[data-agent^="custom_"] {
+  --ag-fg: var(--ag-custom-fg);
+  --ag-bg: var(--ag-custom-bg);
+  --ag-bd: var(--ag-custom-bd);
+}
+
+#custom-mode-groups {
+  display: contents;
+}
+
+#btn-manage-harnesses {
+  border-style: dashed;
+  color: var(--text-2);
+  background: transparent;
+}
+#btn-manage-harnesses:hover {
+  border-style: solid;
+  color: var(--text);
+  background: var(--hover);
+}
+
+#harness-modal .harness-box {
+  width: min(580px, calc(100vw - 24px));
+  max-height: min(86dvh, 720px);
+  display: flex;
+  flex-direction: column;
+}
+
+.harness-body {
+  padding: 12px 16px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.harness-intro {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-2);
+}
+
+.harness-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.harness-empty {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px dashed var(--control-bd);
+  font-size: 12px;
+  color: var(--text-2);
+  background: var(--content-bg);
+}
+
+.harness-card {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--control-bd);
+  background: var(--content-bg);
+}
+.harness-card.is-editing {
+  border-color: var(--ag-custom-fg);
+}
+.harness-card-main {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.harness-card-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.harness-card-title strong {
+  font-size: 13px;
+  color: var(--text);
+}
+.harness-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--ag-custom-fg);
+  background: var(--ag-custom-bg);
+  border: 1px solid var(--ag-custom-bd);
+}
+.harness-card-cmd {
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11.5px;
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.harness-card-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.harness-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--control-bd);
+}
+.harness-form-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.harness-form-head h4 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.harness-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.harness-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.harness-field.full {
+  grid-column: 1 / -1;
+}
+.harness-field > span {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+.harness-field input[type="text"] {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 7px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--control-bd);
+  background: var(--control-bg);
+  color: var(--text);
+  font-size: 12.5px;
+}
+.harness-field input[type="text"].mono {
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+}
+.harness-field small {
+  font-size: 11px;
+  color: var(--text-3, var(--text-2));
+  line-height: 1.35;
+}
+
+.harness-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text);
+  cursor: pointer;
+}
+.harness-check input[type="checkbox"] {
+  margin-top: 2px;
+}
+
+#harness-status {
+  margin: 0;
+  font-size: 12px;
+  min-height: 16px;
+  color: var(--text-2);
+}
+#harness-status.error {
+  color: var(--red);
+}
+
+@media (max-width: 820px) {
+  .harness-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .harness-field input[type="text"] {
+    font-size: 16px;
+  }
+}
+
+@media (forced-colors: active) {
+  .harness-chip,
+  .harness-card.is-editing {
+    background: Canvas !important;
+    color: CanvasText !important;
+    border-color: CanvasText !important;
+  }
+}
