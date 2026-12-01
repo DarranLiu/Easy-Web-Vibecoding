@@ -1,0 +1,143 @@
+name: Publish and verify desktop update
+on:
+  push:
+    branches: [desktop/windows-rust]
+    paths: ['.github/desktop-preview.json']
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    outputs:
+      version: ${{ steps.publish.outputs.version }}
+      commit: ${{ steps.publish.outputs.commit }}
+      exe_digest: ${{ steps.publish.outputs.exe_digest }}
+    env:
+      GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Read the pinned preview build
+        run: |
+          python - <<'PY'
+          import json, os, re
+          from pathlib import Path
+          m = json.loads(Path(".github/desktop-preview.json").read_text())
+          fields = {"VERSION": (m["version"], r"[0-9]+\.[0-9]+\.[0-9]+-preview\.[0-9]+"),
+                    "BUILD_SHA": (m["commit"], r"[0-9a-f]{40}"), "RUN": (str(m["run"]), r"[0-9]+"),
+                    "EXPECTED": (m["zip_sha256"], r"[0-9a-f]{64}")}
+          with open(os.environ["GITHUB_ENV"], "a") as out:
+              for key, (val, pattern) in fields.items():
+                  if not re.fullmatch(pattern, val):
+                      raise ValueError(key)
+                  print(f"{key}={val}", file=out)
+          PY
+      - name: Verify the Windows run and both artifacts
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/actions/runs/$RUN" > run.json
+          jq -e --arg repo "$GH_REPO" --arg sha "$BUILD_SHA" '.head_repository.full_name==$repo and .head_sha==$sha and .path==".github/workflows/windows-desktop.yml" and .conclusion=="success"' run.json
+          gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GH_REPO/contents/desktop/Cargo.toml?ref=$BUILD_SHA" > built.toml
+          python -c 'import os,tomllib; assert tomllib.load(open("built.toml","rb"))["package"]["version"] == os.environ["VERSION"]'
+          gh api "repos/$GH_REPO/actions/runs/$RUN/artifacts" > artifacts.json
+          ZIP=Easy-Vibe-Desktop-Windows-x64.zip
+          id=$(jq -er '.artifacts[] | select(.name=="Easy-Vibe-Desktop-Windows-x64" and .expired==false) | .id' artifacts.json)
+          pics=$(jq -er '.artifacts[] | select(.name=="Desktop-preview" and .expired==false) | .id' artifacts.json)
+          gh api "repos/$GH_REPO/actions/artifacts/$id/zip" > "$ZIP"
+          echo "$EXPECTED  $ZIP" | sha256sum --check
+          unzip -j "$ZIP" easy-vibe-desktop.exe SHA256.txt
+          sha256sum --check SHA256.txt
+          gh api "repos/$GH_REPO/actions/artifacts/$pics/zip" > screens.zip
+          sum=$(jq -er '.artifacts[] | select(.name=="Desktop-preview") | .digest | sub("^sha256:";"")' artifacts.json)
+          echo "$sum  screens.zip" | sha256sum --check
+          unzip -j screens.zip preview.png hosts-preview.png
+      - name: Publish portable ZIP and update EXE
+        id: publish
+        run: |
+          set -euo pipefail
+          tag="desktop-v$VERSION"
+          ZIP=Easy-Vibe-Desktop-Windows-x64.zip
+          digest=$(sha256sum easy-vibe-desktop.exe | cut -d' ' -f1)
+          {
+            printf 'Windows x64 便携工作台。首次使用或从 Preview 1 / 2 升级，请下载 ZIP，解压后运行 easy-vibe-desktop.exe。\n\n'
+            printf '从 Preview 3 起，打开「工作台设置 → 检查更新 → 下载更新 → 安装并重启」可原位升级。更新采用官方发布的 EXE 及 SHA-256 校验。\n\n'
+            printf 'Easy 工作区可填局域网 IP:端口、HTTPS 穿透域名或带路径前缀的地址。服务器和代理需接通 HTTP 与 WebSocket。\n\n'
+            printf '包含主机资产库、本机 PowerShell、SSH/SFTP、Agent/tmux 会话、三栏分屏、下置文件区和右侧多机 GPU 监控。\n\n'
+            printf '[Windows 构建与实机回归](https://github.com/%s/actions/runs/%s) · ZIP SHA-256 `%s`\n\n' "$GH_REPO" "$RUN" "$EXPECTED"
+            printf '![主机库](https://github.com/%s/releases/download/%s/hosts-preview.png)\n\n' "$GH_REPO" "$tag"
+            printf '![终端与 GPU](https://github.com/%s/releases/download/%s/preview.png)\n\n' "$GH_REPO" "$tag"
+            printf '截图中的远程会话和 GPU 来自回归测试服务。\n'
+          } > notes.md
+          if ! gh release view "$tag" > /dev/null 2>&1; then
+            gh release create "$tag" "$ZIP" easy-vibe-desktop.exe hosts-preview.png preview.png --target "$BUILD_SHA" --prerelease --latest=false --title "Easy Vibe Desktop $VERSION · Windows x64" --notes-file notes.md
+          fi
+          for name in "$ZIP" easy-vibe-desktop.exe hosts-preview.png preview.png; do
+            curl --fail --location --silent --show-error --retry 7 --retry-all-errors "https://github.com/$GH_REPO/releases/download/$tag/$name" --output "public-$name"
+            cmp "$name" "public-$name"
+          done
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "commit=$BUILD_SHA" >> "$GITHUB_OUTPUT"
+          echo "exe_digest=$digest" >> "$GITHUB_OUTPUT"
+
+  live-update:
+    needs: publish
+    runs-on: windows-2022
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: desktop
+    env:
+      TARGET_VERSION: ${{ needs.publish.outputs.version }}
+      EXPECTED_EXE: ${{ needs.publish.outputs.exe_digest }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.publish.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            desktop/target
+          key: desktop-msvc-v1-${{ hashFiles('desktop/Cargo.toml', 'desktop/Cargo.lock') }}-${{ needs.publish.outputs.commit }}
+          restore-keys: |
+            desktop-msvc-v1-${{ hashFiles('desktop/Cargo.toml', 'desktop/Cargo.lock') }}-
+            desktop-msvc-v1-
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Compile an updater-enabled older version in the disposable test checkout
+        shell: bash
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import json, os
+          new = os.environ["TARGET_VERSION"]
+          old = "0.0.0-updatetest.1"
+          for filename, before, after in [
+              ("Cargo.toml", f'version = "{new}"', f'version = "{old}"'),
+              ("Cargo.lock", f'name = "easy-vibe-desktop"\nversion = "{new}"', f'name = "easy-vibe-desktop"\nversion = "{old}"'),
+          ]:
+              p = Path(filename)
+              text = p.read_text(encoding="utf8")
+              assert before in text
+              p.write_text(text.replace(before, after, 1), encoding="utf8")
+          p = Path("tauri.conf.json")
+          cfg = json.loads(p.read_text(encoding="utf8"))
+          assert cfg["version"] == new
+          cfg["version"] = old
+          p.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf8")
+          PY
+          cargo build --release --locked
+      - name: Check, download, install, restart and verify the official EXE
+        run: node tests/update.cjs official $env:TARGET_VERSION $env:EXPECTED_EXE
