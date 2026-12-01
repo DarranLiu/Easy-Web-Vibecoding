@@ -46,10 +46,13 @@ async function run() {
     app=spawn(path.resolve(__dirname,"../target/release/easy-vibe-desktop.exe"),[],{env:{
       ...process.env, WEBVIEW2_USER_DATA_FOLDER:profile,
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:"--remote-debugging-port="+debugPort
-    },windowsHide:true});
+    },windowsHide:false});
+    let lastTargets="";
     const target=await until(async()=>{
       if (app.exitCode!==null) throw Error("Window exited "+app.exitCode);
       const list=await (await fetch("http://127.0.0.1:"+debugPort+"/json/list")).json();
+      const targets=list.map(t=>[t.type,t.url]);
+      if (JSON.stringify(targets)!==lastTargets) { console.log("WebView targets:",targets); lastTargets=JSON.stringify(targets); }
       return list.find(t=>t.type==="page"&&t.url.includes("tauri.localhost"));
     },"WebView2 desktop page",60000);
     cdp=await devtools(target.webSocketDebuggerUrl);
