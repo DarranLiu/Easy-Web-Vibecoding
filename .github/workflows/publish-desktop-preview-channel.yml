@@ -17,6 +17,7 @@ jobs:
       version: ${{ steps.publish.outputs.version }}
       commit: ${{ steps.publish.outputs.commit }}
       exe_digest: ${{ steps.publish.outputs.exe_digest }}
+      previous: ${{ steps.publish.outputs.previous }}
     env:
       GH_REPO: ${{ github.repository }}
       GH_TOKEN: ${{ github.token }}
@@ -33,6 +34,8 @@ jobs:
           fields = {"VERSION": (m["version"], r"[0-9]+\.[0-9]+\.[0-9]+-preview\.[0-9]+"),
                     "BUILD_SHA": (m["commit"], r"[0-9a-f]{40}"), "RUN": (str(m["run"]), r"[0-9]+"),
                     "EXPECTED": (m["zip_sha256"], r"[0-9a-f]{64}")}
+          if m.get("upgrade_from"):
+              fields["PREVIOUS"] = (m["upgrade_from"], r"[0-9]+\.[0-9]+\.[0-9]+-preview\.[0-9]+")
           with open(os.environ["GITHUB_ENV"], "a") as out:
               for key, (val, pattern) in fields.items():
                   if not re.fullmatch(pattern, val):
@@ -69,6 +72,7 @@ jobs:
             printf 'Windows x64 便携工作台。首次使用或从 Preview 1 / 2 升级，请下载 ZIP，解压后运行 easy-vibe-desktop.exe。\n\n'
             printf '从 Preview 3 起，打开「工作台设置 → 检查更新 → 下载更新 → 安装并重启」可原位升级。更新采用官方发布的 EXE 及 SHA-256 校验。\n\n'
             printf 'Easy 工作区可填局域网 IP:端口、HTTPS 穿透域名或带路径前缀的地址。服务器和代理需接通 HTTP 与 WebSocket。\n\n'
+            printf '连接时先验证 Easy 服务。缺少服务时可在指定的 Debian/Ubuntu SSH 主机上交互授权 sudo，自动安装为普通用户服务。已有服务、错误令牌、其他程序占用端口会分别处理。\n\n'
             printf '包含主机资产库、本机 PowerShell、SSH/SFTP、Agent/tmux 会话、三栏分屏、下置文件区和右侧多机 GPU 监控。\n\n'
             printf '[Windows 构建与实机回归](https://github.com/%s/actions/runs/%s) · ZIP SHA-256 `%s`\n\n' "$GH_REPO" "$RUN" "$EXPECTED"
             printf '![主机库](https://github.com/%s/releases/download/%s/hosts-preview.png)\n\n' "$GH_REPO" "$tag"
@@ -85,6 +89,7 @@ jobs:
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "commit=$BUILD_SHA" >> "$GITHUB_OUTPUT"
           echo "exe_digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "previous=${PREVIOUS:-}" >> "$GITHUB_OUTPUT"
 
   live-update:
     needs: publish
@@ -104,6 +109,7 @@ jobs:
           ref: ${{ needs.publish.outputs.commit }}
           persist-credentials: false
       - uses: actions/cache/restore@v4
+        if: needs.publish.outputs.previous == ''
         with:
           path: |
             ~/.cargo/registry
@@ -117,6 +123,7 @@ jobs:
         with:
           node-version: '22'
       - name: Compile an updater-enabled older version in the disposable test checkout
+        if: needs.publish.outputs.previous == ''
         shell: bash
         run: |
           python - <<'PY'
@@ -139,5 +146,21 @@ jobs:
           p.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf8")
           PY
           cargo build --release --locked
+      - name: Download the actual previously shipped executable
+        if: needs.publish.outputs.previous != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASELINE: ${{ needs.publish.outputs.previous }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p target/release
+          tag="desktop-v$BASELINE"
+          gh api "repos/$GH_REPO/releases/tags/$tag" > baseline-release.json
+          digest=$(jq -er '.assets[] | select(.name=="easy-vibe-desktop.exe") | .digest | sub("^sha256:";"")' baseline-release.json)
+          curl --fail --silent --show-error --location --retry 5 "https://github.com/$GH_REPO/releases/download/$tag/easy-vibe-desktop.exe" -o target/release/easy-vibe-desktop.exe
+          echo "$digest  target/release/easy-vibe-desktop.exe" | sha256sum --check
+          echo "EV_UPDATE_BASELINE_VERSION=$BASELINE" >> "$GITHUB_ENV"
       - name: Check, download, install, restart and verify the official EXE
         run: node tests/update.cjs official $env:TARGET_VERSION $env:EXPECTED_EXE
