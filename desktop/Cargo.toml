@@ -9,11 +9,14 @@ description = "A Windows terminal and GPU workbench for Easy Web Vibecoding"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+portable-pty = "0.9"
+rfd = { version = "0.15", default-features = false }
+sysinfo = "0.33"
 tauri = { version = "2", features = [] }
 tokio = { version = "1", features = ["sync", "time", "net", "macros"] }
 tokio-tungstenite = { version = "0.26", features = ["rustls-tls-native-roots"] }
 futures-util = "0.3"
-reqwest = { version = "0.12", default-features = false, features = ["json", "cookies", "rustls-tls-native-roots"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "cookies", "multipart", "stream", "rustls-tls-native-roots"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 url = "2"

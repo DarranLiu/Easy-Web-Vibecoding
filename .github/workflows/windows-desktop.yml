@@ -28,6 +28,15 @@ jobs:
           restore-keys: |
             desktop-msvc-v1-${{ hashFiles('desktop/Cargo.toml', 'desktop/Cargo.lock') }}-
             desktop-msvc-v1-
+      - name: Resolve workbench dependencies for the source lock
+        run: |
+          cargo update --workspace
+          $bytes = [IO.File]::ReadAllBytes((Resolve-Path Cargo.lock))
+          $buffer = [IO.MemoryStream]::new()
+          $zipper = [IO.Compression.GZipStream]::new($buffer, [IO.Compression.CompressionMode]::Compress, $true)
+          $zipper.Write($bytes, 0, $bytes.Length)
+          $zipper.Dispose()
+          Write-Output ("WORKBENCH_LOCK " + [Convert]::ToBase64String($buffer.ToArray()))
       - name: Build the client
         run: cargo build --release --locked
       - name: Test the client
