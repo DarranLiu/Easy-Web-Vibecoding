@@ -145,4 +145,5 @@ async function run() {
     await fs.rm(profile,{force:true,recursive:true,maxRetries:5,retryDelay:200}).catch(()=>{});
   }
 }
-run().catch(e=>{console.error(e);process.exitCode=1;});
+if(require.main===module)run().catch(e=>{console.error(e);process.exitCode=1;});
+module.exports={until,freePort,devtools};

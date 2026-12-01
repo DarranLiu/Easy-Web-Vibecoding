@@ -19,6 +19,7 @@ const PREFIX: &str = ".easy-vibe-update-";
 const HELPER: &str = "update-helper.exe";
 const PAYLOAD: &str = "verified.exe";
 const READY: &str = "started.ok";
+const COMPLETE: &str = "install-complete.ok";
 
 #[derive(Deserialize)]
 struct Release { tag_name: String, draft: bool, assets: Vec<Asset> }
@@ -93,7 +94,7 @@ impl Staging {
 }
 fn clean(dir: &Path) {
     if !dir.file_name().is_some_and(|n| n.to_string_lossy().starts_with(PREFIX)) { return; }
-    for name in [HELPER, PAYLOAD, READY, "restore.exe"] { let _ = fs::remove_file(dir.join(name)); }
+    for name in [HELPER, PAYLOAD, READY, COMPLETE, "restore.exe"] { let _ = fs::remove_file(dir.join(name)); }
     let _ = fs::remove_dir(dir);
 }
 impl Drop for Staging { fn drop(&mut self) { if !self.keep { clean(&self.path); } } }
@@ -215,7 +216,7 @@ fn apply_update(name: &std::ffi::OsStr, size: u64, digest: &str) -> Result<()> {
         let mut child = match start {Ok(child)=>Some(child), Err(_)=>None};
         if let Some(ref mut child) = child {
             for _ in 0..240 {
-                if stage.join(READY).is_file() {return Ok(());}
+                if stage.join(READY).is_file() {let _ = fs::write(stage.join(COMPLETE), b"installed"); return Ok(());}
                 if child.try_wait().map_err(fail)?.is_some() {break;}
                 std::thread::sleep(Duration::from_millis(250));
             }
@@ -230,6 +231,7 @@ fn apply_update(name: &std::ffi::OsStr, size: u64, digest: &str) -> Result<()> {
     drop(lock);
     let _ = fs::remove_file(lock_path);
     if let Err(message) = &result {
+        let _ = fs::write(stage.join(COMPLETE), b"rolled back");
         let _ = launch(&target,stage,message,false);
     }
     result
@@ -259,7 +261,7 @@ pub fn updater_ready() -> Startup {
                 // The helper is a running executable until it observes the new WebView's ready signal.
                 for _ in 0..300 {
                     std::thread::sleep(Duration::from_millis(500));
-                    if fs::remove_file(dir.join(HELPER)).is_ok() || !dir.join(HELPER).exists() {clean(&dir);return;}
+                    if dir.join(COMPLETE).is_file() && (fs::remove_file(dir.join(HELPER)).is_ok() || !dir.join(HELPER).exists()) {clean(&dir);return;}
                 }
             });
         }
