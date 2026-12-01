@@ -163,7 +163,7 @@ function selectTab(t) {
   renderTabs(); renderSessions();
   requestAnimationFrame(() => {
     if (tabs.get(selected) !== t) return;
-    t.fit.fit(); t.term.focus(); status(t.note);
+    t.fit.fit(); if (!document.querySelector("dialog[open]")) t.term.focus(); status(t.note);
   });
   workbench.context(t);
 }

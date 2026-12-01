@@ -237,7 +237,7 @@ const workbench = (() => {
     $("disk-cards").replaceChildren(card("系统盘",percent(diskPct),bytes(d.disk_used)+" / "+bytes(d.disk_total),"disk",diskPct,"#bba16e"));
     if(targetNow()) {
       const expanded=new Set([...$("gpu").querySelectorAll("details[open]")].map(n=>n.dataset.key));
-      $("gpu").replaceChildren(...(d.gpu?.hosts?.map(h=>gpuHost(h,expanded)) || [empty("本机 Windows 暂无 GPU 采样。")]));
+      $("gpu").replaceChildren(...(d.gpu?.hosts?.map(h=>gpuHost(h,expanded)) || [empty("主机尚未提供 GPU 指标。")]));
     }
     $("sample").textContent="最近采样 "+new Date().toLocaleTimeString("zh-CN",{hour12:false});lastSample=d;
   }
