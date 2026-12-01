@@ -132,10 +132,10 @@ async function run() {
     await wait("selected==='codex-b'","return focus to agent pane");
     await js("document.querySelector('.tab.active .icon').click()");
     await wait("selected==='shell-a' && tabs.size===1","detach preserves other tab");
-    await wait("document.querySelector('details')","restored GPU context");
-    await js("document.querySelector('details').open=true");
+    await wait("document.querySelector('#gpu details[data-key]')","restored GPU context");
+    await js("document.querySelector('#gpu details[data-key]').open=true");
     await click("gpu-refresh");
-    await wait("gpuBusy===null && document.querySelector('details').open","GPU refresh preserves expanded processes");
+    await wait("gpuBusy===null && document.querySelector('#gpu details[data-key]').open","GPU refresh preserves expanded processes");
     const png=await cdp.call("Page.captureScreenshot",{format:"png"});
     await fs.writeFile(path.resolve(__dirname,"../preview.png"),Buffer.from(png.data,"base64"));
     await click("connection-button");
