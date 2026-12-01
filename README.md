@@ -10,6 +10,8 @@
   <img src="https://img.shields.io/badge/Python-3.10%2B-blue" alt="Python 3.10+">
 </p>
 
+On Windows, the [Rust desktop client](desktop/README.md) combines side-by-side terminals, remote files, and per-GPU monitoring in one window.
+
 ![Three terminals, screen tabs and the workspace tree](docs/images/en/workspace.png)
 
 **Claude Code · Codex · Antigravity · OpenCode · Custom CLIs · Shell**

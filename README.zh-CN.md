@@ -10,6 +10,8 @@
   <img src="https://img.shields.io/badge/Python-3.10%2B-blue" alt="Python 3.10+">
 </p>
 
+Windows 用户可以使用 [Rust 桌面客户端](desktop/README.md)，在同一窗口并排操作终端、浏览远程文件和查看 GPU 占用。
+
 ![多终端工作台、屏幕标签与工作区会话树](docs/images/workspace.png)
 
 **Claude Code · Codex · Antigravity · OpenCode · 自定义 CLI · 普通终端**

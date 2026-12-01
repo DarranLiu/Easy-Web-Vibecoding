@@ -17,7 +17,7 @@
 
 ```powershell
 cd desktop
-cargo run --release
+cargo run --release --locked
 ```
 
 生成程序位于 `target/release/easy-vibe-desktop.exe`。通常 Windows 11 已安装 WebView2。便携版不包含运行时。使用 GitHub Actions 的 Windows desktop 工作流也可生成 ZIP，其中含有 EXE、许可证以及 SHA-256 校验值。

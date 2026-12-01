@@ -29,17 +29,9 @@ jobs:
             desktop-msvc-v1-${{ hashFiles('desktop/Cargo.toml', 'desktop/Cargo.lock') }}-
             desktop-msvc-v1-
       - name: Build the client
-        run: cargo build --release
+        run: cargo build --release --locked
       - name: Test the client
-        run: cargo test --release
-      - name: Export first dependency lock for source control
-        run: |
-          $lockBytes = [IO.File]::ReadAllBytes((Resolve-Path Cargo.lock))
-          $packed = [IO.MemoryStream]::new()
-          $gzip = [IO.Compression.GZipStream]::new($packed, [IO.Compression.CompressionMode]::Compress, $true)
-          $gzip.Write($lockBytes, 0, $lockBytes.Length)
-          $gzip.Dispose()
-          Write-Output ("DESKTOP_LOCK_GZIP " + [Convert]::ToBase64String($packed.ToArray()))
+        run: cargo test --release --locked
       - name: Check desktop interactions
         run: node --test tests/markup.test.cjs
       - name: Smoke-test the Windows window
@@ -66,7 +58,3 @@ jobs:
           name: Desktop-preview
           path: desktop/preview.png
           if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        with:
-          name: desktop-cargo-lock
-          path: desktop/Cargo.lock
