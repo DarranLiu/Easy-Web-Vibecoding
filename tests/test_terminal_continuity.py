@@ -209,7 +209,13 @@ class ContinuityTests(unittest.TestCase):
         bundle = self.root / "distribution"
         (bundle / "bin").mkdir(parents=True)
         binary = bundle / "bin" / "codex"
-        shutil.copy2(shutil.which("sleep"), binary)
+        # A standalone native process stays alive under the fixture's codex name,
+        # including on distributions where sleep is a multicall dispatcher.
+        subprocess.run(
+            ["cc", "-x", "c", "-", "-o", str(binary)],
+            input="#include <unistd.h>\nint main(void) { sleep(60); return 0; }\n",
+            text=True, check=True,
+        )
         (bundle / "codex-package.json").write_text('{}')
         (bundle / "codex-resources").mkdir()
         (bundle / "codex-resources" / "test.txt").write_text("resource")
@@ -217,9 +223,7 @@ class ContinuityTests(unittest.TestCase):
         for item in bundle.rglob("*"):
             if not item.is_symlink():
                 item.chmod(0o755 if item.is_dir() or item == binary else 0o644)
-        # Multicall coreutils selects its command from argv[0]. Execute the
-        # bundled copy while asking it to run sleep on both coreutils variants.
-        proc = subprocess.Popen(["sleep", "30"], executable=str(binary))
+        proc = subprocess.Popen([str(binary)])
         try:
             record = {**sessions.process(proc.pid), "agent": "codex", "boot": "new-boot"}
             value = artifacts.capture(record)

@@ -1,0 +1,58 @@
+name: Publish Windows desktop preview 1
+on:
+  push:
+    branches: [desktop/windows-rust]
+    paths: ['.github/workflows/publish-desktop-preview-1.yml']
+
+permissions: {}
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_REPO: ${{ github.repository }}
+      TAG: desktop-v0.1.0-preview.1
+      ZIP: Easy-Vibe-Desktop-Windows-x64.zip
+      EXPECTED: e7b90e98b097d7bb9bec72656abf323c58d7bce5c951babef1db49a0b06a185d
+    steps:
+      - name: Download and verify the original Windows build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/actions/artifacts/15491474808/zip" > "$ZIP"
+          echo "$EXPECTED  $ZIP" | sha256sum --check
+          unzip -t "$ZIP"
+          unzip -q "$ZIP" -d verified
+          (cd verified && sha256sum --check SHA256.txt)
+      - name: Publish the verified ZIP as a prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cat > notes.md <<'EOF'
+          Windows x64 便携预览版。下载 ZIP 后解压，双击 `easy-vibe-desktop.exe`，连接现有 Easy Web Vibecoding 服务。Windows 需要 Microsoft Edge WebView2 Runtime。
+
+          此包原样取自[通过端到端测试的 Windows 构建](https://github.com/DarranLiu/Easy-Web-Vibecoding/actions/runs/46657180249)，构建源提交为 `6aa9b9512a8c6798ac1982956d2261a7205ad4eb`。
+
+          ZIP SHA-256 为 `e7b90e98b097d7bb9bec72656abf323c58d7bce5c951babef1db49a0b06a185d`。
+          EOF
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" "$ZIP" --target "$GITHUB_SHA" --prerelease --latest=false --title "Easy Vibe Desktop v0.1.0 · Windows Preview 1" --notes-file notes.md
+          fi
+      - name: Download from the public link without credentials
+        run: |
+          set -euo pipefail
+          url="https://github.com/$GH_REPO/releases/download/$TAG/$ZIP"
+          for attempt in {1..6}; do
+            if curl --fail --silent --show-error --location "$url" --output public.zip && cmp --silent "$ZIP" public.zip; then
+              echo "$EXPECTED  public.zip" | sha256sum --check
+              exit 0
+            fi
+            sleep 5
+          done
+          exit 1
