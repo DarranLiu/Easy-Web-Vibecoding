@@ -53,6 +53,50 @@ fn server_url(address: &str) -> Result<Url> {
     Ok(url)
 }
 
+
+#[derive(serde::Serialize)]
+pub struct Probe { state: &'static str, detail: String }
+
+#[tauri::command]
+pub async fn probe_service(address: String) -> Result<Probe> {
+    use std::error::Error;
+    let base = server_url(&address)?;
+    let client = Client::builder().connect_timeout(Duration::from_secs(4)).timeout(Duration::from_secs(7))
+        .redirect(Policy::none()).build().map_err(|e|e.to_string())?;
+    let result = |state, detail: &str| Ok(Probe {state,detail:detail.into()});
+    let response = match client.get(base.join("api/config").map_err(|e|e.to_string())?).send().await {
+        Ok(response) => response,
+        Err(error) => {
+            let mut cause: Option<&(dyn Error + 'static)> = Some(&error);
+            while let Some(e) = cause {
+                if e.downcast_ref::<std::io::Error>().is_some_and(|io| io.kind() == std::io::ErrorKind::ConnectionRefused) {
+                    return result("check_host","入口拒绝连接，需要在目标 SSH 主机上确认服务是否已安装。");
+                }
+                cause = e.source();
+            }
+            return result("blocked",&format!("无法验证服务入口，请检查网络、域名或 TLS 证书：{}",error.without_url()));
+        }
+    };
+    let status=response.status().as_u16();
+    match status {
+        401 => result("auth","服务入口需要认证。"),
+        403 | 407 => result("blocked","网关拒绝访问，请先检查代理或访问策略。"),
+        404 | 502 | 503 | 504 => result("check_host","入口没有返回 Easy 服务，请在对应的 SSH 主机上确认安装状态。"),
+        200 => {
+            let mut response=response;
+            let mut payload=Vec::new();
+            while let Some(chunk)=response.chunk().await.map_err(|e|e.without_url().to_string())? {
+                if payload.len()+chunk.len()>512*1024 {return result("blocked","入口返回的内容不是 Easy 服务配置。");}
+                payload.extend_from_slice(&chunk);
+            }
+            let cfg=serde_json::from_slice::<Value>(&payload).unwrap_or(Value::Null);
+            if cfg["types"].is_object() && cfg["defaultDir"].is_string() {result("present","Easy 服务已就绪。")}
+            else {result("blocked","此地址返回了其他服务，请核对端口或反向代理路径。")}
+        }
+        _ => result("blocked",&format!("服务入口返回 HTTP {status}，请检查地址和转发设置。")),
+    }
+}
+
 #[tauri::command]
 pub fn normalize_address(address: String) -> Result<String> {
     server_url(&address).map(|u| u.as_str().trim_end_matches('/').to_string())

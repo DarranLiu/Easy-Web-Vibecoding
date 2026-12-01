@@ -1,6 +1,6 @@
 {
   "productName": "Easy Vibe Desktop",
-  "version": "0.1.0-preview.3",
+  "version": "0.1.0-preview.4",
   "identifier": "io.github.darranliu.easyvibe",
   "build": {
     "frontendDist": "ui"

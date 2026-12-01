@@ -37,7 +37,7 @@ async function devtools(url) {
 }
 async function run() {
   const profile=await fs.mkdtemp(path.join(os.tmpdir(),"easy-vibe-webview-"));
-  const service=spawn("python",["-u",path.join(__dirname,"service.py")],{stdio:["ignore","pipe","inherit"],windowsHide:true});
+  const service=spawn("python",["-u",path.join(__dirname,"service.py"),profile],{stdio:["ignore","pipe","inherit"],windowsHide:true});
   const sshServer=spawn("python",["-u",path.join(__dirname,"ssh_fixture.py"),profile],{stdio:["ignore","pipe","inherit"],windowsHide:true});
   const sshReady=Promise.race([once(createInterface({input:sshServer.stdout}),"line"),once(sshServer,"exit").then(()=>[])]);
 
@@ -139,6 +139,18 @@ async function run() {
     await click("connection-button");
     await wait("tabs.size===0 && document.getElementById('new').disabled && !document.querySelector('.gpu-card')","disconnect clears remote data");
     assert.equal(await js("Object.values(localStorage).some(value=>value.includes("+JSON.stringify(token)+"))"),false);
+    await click("welcome-action");await fill("address",address.replace("/forward/","/setup/"));await click("login");
+    await wait("document.getElementById('deploy-dialog').open","missing service offers verified SSH deployment");
+    await js("const selector=document.getElementById('deploy-profile');selector.value=[...selector.options].find(o=>o.textContent.includes('SSH integration')).value;selector.dispatchEvent(new Event('change'))");
+    await fill("deploy-bind","127.0.0.1");await fill("deploy-port","18000");
+    await js("document.getElementById('deploy-form').requestSubmit()");
+    await wait(nativeText+".includes('fixture sudo approval required')","SSH deployment waits for interactive authorization");
+    assert.equal(await fs.access(path.join(profile,"new-service-token")).then(()=>true,()=>false),false);
+    await js("send(tabs.get(selected),{type:'input',data:'approve\\r'})");
+    await wait("config!==null && document.getElementById('session-dialog').open","deployment rechecks endpoint and logs in after authorization");
+    const generated=await fs.readFile(path.join(profile,"new-service-token"),"utf8");
+    assert.equal(await js("Object.values(localStorage).some(value=>value.includes("+JSON.stringify(generated)+"))"),false);
+    assert.equal((await js(nativeText)).includes(generated),false);
     console.log("Passed native login, terminal bytes/input/resize, session creation/detach, file preview, GPU refresh and disconnect.");
   } finally {
     cdp?.close(); if(app) app.kill(); service.kill(); sshServer.kill();

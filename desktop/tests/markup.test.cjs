@@ -10,6 +10,6 @@ test("every desktop action and status has a corresponding element", () => {
   for (const m of script.matchAll(/(?:\$|action|wire)\("([^"]+)"(?=\s*[,\)])/g)) assert.ok(ids.includes(m[1]),m[1]);
 });
 test("the packaged workspace loads local terminal assets", () => {
-  for (const asset of ["vendor/xterm.min.css","vendor/xterm.min.js","vendor/addon-fit.min.js","workspace.js","workbench.js","updates.js","vendor/lucide.min.js"]) assert.ok(html.includes('"'+asset+'"'));
+  for (const asset of ["vendor/xterm.min.css","vendor/xterm.min.js","vendor/addon-fit.min.js","workspace.js","workbench.js","updates.js","deploy.js","vendor/lucide.min.js"]) assert.ok(html.includes('"'+asset+'"'));
   assert.doesNotMatch(html, /<script[^>]+src="https?:/i);
 });

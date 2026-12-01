@@ -16,6 +16,35 @@ pub struct Target {
     #[serde(default)] pub identity: String,
     #[serde(default)] pub known_hosts: String,
 }
+
+#[derive(Clone, Deserialize)]
+pub struct Deployment {
+    bind: std::net::IpAddr,
+    port: u16,
+    nonce: String,
+}
+
+impl Deployment {
+    fn command(&self) -> Result<String> {
+        use std::net::IpAddr;
+        let permitted = match self.bind {
+            IpAddr::V4(ip) => {
+                let [a,b,_,_] = ip.octets();
+                ip.is_loopback() || ip.is_private() || ip.is_link_local() || (a==100 && (64..128).contains(&b))
+            }
+            IpAddr::V6(ip) => ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local(),
+        };
+        if !permitted || self.port < 1024 || self.nonce.len()!=32 || !self.nonce.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("请指定本机回环或私网 IP，以及 1024–65535 之间的端口。".into());
+        }
+        // Only the bundled installer is executable. Remote arguments are parsed above.
+        const SOURCE_COMMIT: &str = "09124fb01a388d221650709d32cfd5e2abc2d6d4";
+        let installer = include_str!("../../deploy/install-desktop-service.sh").replace("\r\n","\n");
+        let quoted = installer.replace('\'', "'\\''");
+        Ok(format!("bash -c '{quoted}' -- {} {} {} {SOURCE_COMMIT}",self.bind,self.port,self.nonce))
+    }
+}
+
 fn default_port() -> u16 { 22 }
 
 impl Target {
@@ -69,7 +98,8 @@ impl Drop for Running {
     }
 }
 
-pub async fn terminal(target: Target, sftp: bool, mut input: mpsc::Receiver<Input>, output: Channel<Output>) -> Result<()> {
+pub async fn terminal(target: Target, sftp: bool, deployment: Option<Deployment>, mut input: mpsc::Receiver<Input>, output: Channel<Output>) -> Result<()> {
+    if deployment.is_some() && (target.local() || sftp) {return Err("部署需要一个 SSH 终端".into());}
     let mut command = if target.local() {
         let mut c = CommandBuilder::new(system_program("WindowsPowerShell/v1.0/powershell.exe"));
         c.args(["-NoLogo"]); c
@@ -80,7 +110,9 @@ pub async fn terminal(target: Target, sftp: bool, mut input: mpsc::Receiver<Inpu
         if !target.known_hosts.is_empty() { c.arg("-o"); c.arg(target.known_hosts_option()?); }
         if !target.identity.is_empty() {c.arg("-i");c.arg(&target.identity);}
         if !sftp {c.arg("-tt");}
-        c.arg(dest); c
+        c.arg(dest);
+        if let Some(spec) = deployment {c.arg(spec.command()?);}
+        c
     };
     if let Some(home) = env::var_os("USERPROFILE") { command.cwd(home); }
     let (mut guard, master, mut writer, mut reader) = tokio::task::spawn_blocking(move || -> Result<_> {

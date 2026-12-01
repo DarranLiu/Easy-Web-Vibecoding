@@ -1,6 +1,8 @@
 """A loopback-only Easy Web Vibecoding protocol fixture for the native Windows test."""
 import asyncio
 import secrets
+import sys
+from pathlib import Path
 import socket
 from ipaddress import ip_address
 from aiohttp import ClientSession, DummyCookieJar, WSMsgType, web
@@ -22,7 +24,10 @@ routes = web.RouteTableDef()
 
 @routes.post("/api/login")
 async def login(request):
-    if (await request.json()).get("token") != TOKEN:
+    supplied = (await request.json()).get("token")
+    provisioned = Path(sys.argv[1]) / "new-service-token" if len(sys.argv)>1 else None
+    additional = provisioned.read_text() if provisioned and provisioned.exists() else None
+    if supplied != TOKEN and (not additional or supplied != additional):
         return web.json_response({"detail": "bad token"}, status=401)
     res = web.json_response({"ok": True, "auth": True})
     res.set_cookie("cc_web_token", COOKIE, httponly=True, samesite="Strict")
@@ -103,7 +108,11 @@ async def sizes(request):
 
 async def reverse_proxy(request):
     """Strip a deployment prefix and forward HTTP and WebSocket traffic."""
-    upstream = URL(request.app["origin"] + request.raw_path.removeprefix("/forward/easy"), encoded=True)
+    bootstrap = request.raw_path.startswith("/setup/easy/")
+    if bootstrap and not (Path(sys.argv[1]) / "new-service-token").is_file():
+        return web.Response(status=503)
+    prefix = "/setup/easy" if bootstrap else "/forward/easy"
+    upstream = URL(request.app["origin"] + request.raw_path.removeprefix(prefix), encoded=True)
     headers = {k: request.headers[k] for k in ("Cookie", "Content-Type") if k in request.headers}
     client = request.app["client"]
     if request.headers.get("Upgrade", "").lower() == "websocket":
@@ -147,6 +156,7 @@ async def main():
     async with ClientSession(cookie_jar=DummyCookieJar()) as client:
         proxy["client"] = client
         proxy.router.add_route("*", "/forward/easy/{tail:.*}", reverse_proxy)
+        proxy.router.add_route("*", "/setup/easy/{tail:.*}", reverse_proxy)
         gateway = web.AppRunner(proxy)
         await gateway.setup()
         await web.TCPSite(gateway, lan, 0).start()

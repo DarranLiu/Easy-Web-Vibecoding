@@ -90,16 +90,16 @@ const workbench = (() => {
     const h=byId(activeHost),el=$("host-detail");el.replaceChildren();$("edit-host").disabled=!h;if(!h)return;
     const chip=make("b","host-chip");chip.append(icon(h.kind==="local"?"Terminal":"Server"));
     const buttons=make("div","detail-actions");buttons.append(button("连接",()=>connectHost(h),"primary"));
-    if(h.kind==="ssh")buttons.append(button("交互式 SFTP",()=>connectHost(h,true)));
+    if(h.kind==="ssh")buttons.append(button("交互式 SFTP",()=>connectHost(h,true)),button("Easy 服务",()=>desktopDeploy.fromHost(h)));
     const line=(k,v)=>{const r=make("div","detail-line");r.append(make("span","",k),make("span","",v || "—"));return r;};
     el.append(chip,make("h2","host-detail-title",h.name),make("small","",address(h)),buttons,line("连接类型",protocol(h)),line("分组",h.group),line("标签",h.tags?.join(" · ")),line("上次连接",h.last?new Date(h.last).toLocaleString("zh-CN"):"—"));
     if(h.kind==="ssh")el.append(line("认证",h.identity || "系统 OpenSSH 配置"));
     el.append(button("移除主机",()=>{if(!window.confirm("从本机资料库移除「"+h.name+"」？"))return;hosts=hosts.filter(p=>p.id!==h.id);persist();renderHosts();}));
   }
   function stamp(h){const saved=byId(h.id);if(saved){saved.last=Date.now();persist();}}
-  function nativeTab(h,sftp=false){
+  function nativeTab(h,sftp=false,deployment=null){
     const target={kind:h.kind,host:h.host || "",user:h.user || "",port:h.port || 22,identity:h.identity || "",known_hosts:h.known_hosts || ""};
-    openTab({id:"native-"+crypto.randomUUID(),title:(sftp?"SFTP · ":"")+h.name,native:target,profile:{...h},sftp,alive:true,type:h.kind});
+    openTab({id:"native-"+crypto.randomUUID(),title:(deployment?"部署 · ":sftp?"SFTP · ":"")+h.name,native:target,profile:{...h},sftp,deployment,alive:true,type:h.kind});
   }
   function connectHost(h,sftp=false){
     if(h.kind==="easy"){
@@ -187,7 +187,7 @@ const workbench = (() => {
   $("preview-dialog").onclose=()=>{previewSeq++;activePreview=null;};
   function context(t,force=false) {
     const key=t?.s.id || (config?"easy:"+generation:"offline");if(!force&&key===contextKey)return;
-    contextKey=key;epoch++;fileSeq++;previewSeq++;busy=null;lastSample=null;history={};pathHistory=[];backNavigation=false;
+    desktopDeploy.context(t);contextKey=key;epoch++;fileSeq++;previewSeq++;busy=null;lastSample=null;history={};pathHistory=[];backNavigation=false;
     folder="";parent=null;entries=[];fileSelection=null;activePreview=null;editOp=null;
     for(const id of ["preview-dialog","name-dialog"])if($(id).open)$(id).close();
     $("folder").textContent="";$("folder").dataset.loaded="no";$("term-path").textContent="";$("file-filter").value="";$("up").disabled=true;
@@ -198,7 +198,7 @@ const workbench = (() => {
     $("sample").textContent="尚无采样";
     for(const id of ["files","system-cards","gpu","disk-cards"])$(id).replaceChildren(empty(t||config?"读取中…":"连接后显示数据"));
     panelState();
-    if(t||config){void loadFiles(t?.lastDirectory ?? t?.s.cwd ?? (t?.s.native?"":config?.defaultDir || ""));void refresh();}
+    if((t||config)&&!t?.s.deployment){void loadFiles(t?.lastDirectory ?? t?.s.cwd ?? (t?.s.native?"":config?.defaultDir || ""));void refresh();}
   }
   function metricPage(tab){
     metricTab=tab;for(const b of $("monitor-tabs").children)b.classList.toggle("active",b.dataset.metric===tab);
@@ -242,7 +242,7 @@ const workbench = (() => {
     $("sample").textContent="最近采样 "+new Date().toLocaleTimeString("zh-CN",{hour12:false});lastSample=d;
   }
   async function refresh(force=false){
-    if(!targetNow()&&!config)return;const id=epoch;
+    if(tabs.get(selected)?.s.deployment || (!targetNow()&&!config))return;const id=epoch;
     if(!targetNow())void loadGpu(force);
     if(busy===id)return;busy=id;
     try{const data=await invoke("sample",{target:targetNow()});if(id===epoch)displaySample(data);}
@@ -298,5 +298,5 @@ const workbench = (() => {
     void invoke("window_action",{op:e.detail===2?"max":"drag"}).catch(status);}};
   for(const node of document.querySelectorAll("[data-symbol]"))node.replaceWith(icon(node.dataset.symbol));
   docks();metricPage(metricTab);page("hosts");fileButtons();
-  return {page,connected,context,sessionPicker,nativeTab,icon,fontSize,refresh,recordFolder,fileFailure,fileButtons};
+  return {page,connected,context,sessionPicker,nativeTab,sshProfiles:()=>hosts.filter(h=>h.kind==="ssh"),icon,fontSize,refresh,recordFolder,fileFailure,fileButtons};
 })();

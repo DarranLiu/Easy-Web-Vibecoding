@@ -2,7 +2,7 @@ name: Windows desktop
 on:
   push:
     branches: [desktop/windows-rust, main]
-    paths: ['desktop/**', 'frontend/vendor/**', 'backend/host_metrics.py', '.github/workflows/windows-desktop.yml']
+    paths: ['desktop/**', 'frontend/vendor/**', 'backend/host_metrics.py', 'deploy/install-desktop-service.sh', '.github/workflows/windows-desktop.yml']
   workflow_dispatch:
 
 concurrency:
@@ -66,3 +66,18 @@ jobs:
             desktop/preview.png
             desktop/hosts-preview.png
           if-no-files-found: error
+
+  linux-install:
+    name: Deploy service on disposable Linux host
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check shell syntax and run authorized install, login, collision and reuse cases
+        env:
+          EASY_VIBE_TEST_RUNNER: ${{ runner.environment }}
+        run: |
+          bash -n deploy/install-desktop-service.sh
+          python3 desktop/tests/deployment.py

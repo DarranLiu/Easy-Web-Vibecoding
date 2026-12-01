@@ -1,6 +1,6 @@
 <!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Easy Vibe Desktop</title>
 <link rel="stylesheet" href="vendor/xterm.min.css"><link rel="stylesheet" href="workspace.css">
-<script defer src="vendor/lucide.min.js"></script><script defer src="vendor/xterm.min.js"></script><script defer src="vendor/addon-fit.min.js"></script><script defer src="workspace.js"></script><script defer src="workbench.js"></script><script defer src="updates.js"></script></head>
+<script defer src="vendor/lucide.min.js"></script><script defer src="vendor/xterm.min.js"></script><script defer src="vendor/addon-fit.min.js"></script><script defer src="workspace.js"></script><script defer src="workbench.js"></script><script defer src="updates.js"></script><script defer src="deploy.js"></script></head>
 <body>
 <header class="titlebar"><div class="brand"><b>❯_</b> Easy Vibe</div><button id="command-search"><i data-symbol="Search"></i>搜索主机、会话、命令或笔记<kbd>Ctrl K</kbd></button><div class="window-actions"><button id="win-min" class="icon" aria-label="最小化" title="最小化" ><i data-symbol="Minus"></i></button><button id="win-max" class="icon" aria-label="最大化或还原" title="最大化或还原" ><i data-symbol="Square"></i></button><button id="win-close" class="icon" aria-label="关闭窗口" title="关闭窗口" ><i data-symbol="X"></i></button></div></header>
 <div class="shell">
@@ -18,7 +18,7 @@
 <div class="tabstrip"><div id="tabs"><span class="placeholder-tab">终端</span></div><button id="tabs-add" class="icon" aria-label="打开终端或会话" title="打开终端或会话" ><i data-symbol="Plus"></i></button><span class="spacer"></span><button id="toggle-monitor" class="icon" aria-label="切换监控面板" title="切换监控面板" ><i data-symbol="Activity"></i></button><button id="toggle-files" class="icon" aria-label="切换文件面板" title="切换文件面板" ><i data-symbol="Folder"></i></button><button id="session-picker" class="icon" aria-label="切换会话" title="切换会话" ><i data-symbol="PanelsTopLeft"></i></button></div>
 <div class="docks">
 <main id="working"><section class="terminal-section"><div class="terminal-tools">
-<i class="dot" id="server-dot"></i><strong id="server-label">尚未连接</strong><code id="term-path"></code><span class="spacer"></span>
+<i class="dot" id="server-dot"></i><strong id="server-label">尚未连接</strong><code id="term-path"></code><button id="service-state" hidden></button><span class="spacer"></span>
 <button id="term-search" class="icon" aria-label="查找终端文字" title="查找终端文字" ><i data-symbol="Search"></i></button><button id="split" title="打开或合并双栏分屏" disabled>并排</button><button id="split-rows" class="icon" aria-label="上下分屏" title="上下分屏" ><i data-symbol="Rows2"></i></button><button id="split-three" class="icon" aria-label="三栏分屏" title="三栏分屏" ><i data-symbol="Columns3"></i></button><button id="new" class="icon" aria-label="新建终端" title="新建终端" ><i data-symbol="SquareTerminal"></i></button><button id="connection-button" class="icon" aria-label="连接 Easy 工作区" title="连接 Easy 工作区" ><i data-symbol="PlugZap"></i></button>
 </div><div id="terminal-area"><div id="welcome"><i data-symbol="SquareTerminal"></i><h1 id="welcome-title">打开终端</h1><p id="welcome-text">从主机列表开始，或接回已有的 Agent 会话。</p><button class="primary" id="welcome-action">连接工作区</button></div><div id="terminal-host" hidden></div>
 <div id="terminal-find" hidden><input id="find-text" placeholder="查找终端文字"><button id="find-next">下一处</button><button id="find-close" class="icon" aria-label="关闭查找" title="关闭查找" ><i data-symbol="X"></i></button></div>
@@ -47,7 +47,7 @@
     <div class="dialog-head"><h2>连接服务器</h2><button type="button" class="icon" data-close aria-label="关闭">×</button></div>
     <label for="address">Easy Web Vibecoding 服务地址</label><input id="address" type="text" inputmode="url" value="http://127.0.0.1:18000" placeholder="https://server.example" required spellcheck="false">
     <label for="token">访问令牌</label><input id="token" type="password" autocomplete="off" placeholder="服务端关闭认证时可留空">
-    <p class="hint">可填局域网地址（如 192.168.1.20:8000），也可填内网穿透域名及路径（如 https://vibe.example/easy）。HTTP 连接会以明文传送令牌，请用于可信网络。</p><p id="login-error" class="error" role="alert"></p>
+    <p class="hint">可填局域网地址（如 192.168.1.20:8000），也可填内网穿透域名及路径（如 https://vibe.example/easy）。HTTP 连接会以明文传送令牌，请用于可信网络。</p><button type="button" id="service-check">检测 Easy 服务</button><p id="login-error" class="error" role="alert"></p>
     <button id="login" class="primary">连接工作区</button>
   </form></dialog>
   <dialog id="new-dialog"><form id="create-form">
@@ -57,4 +57,12 @@
   </form></dialog>
   <dialog id="preview-dialog"><div class="dialog-head"><h2 id="preview-title">文件预览</h2><button class="icon" data-close aria-label="关闭">×</button></div><small id="preview-meta"></small><pre id="preview"></pre><textarea id="editor" hidden></textarea><div class="dialog-actions"><button id="begin-edit">编辑文本</button><button id="save-edit" hidden>保存</button></div></dialog>
 
+<dialog id="deploy-dialog"><form id="deploy-form"><div class="dialog-head"><h2>检测与部署 Easy 服务</h2><button type="button" data-close>×</button></div>
+<p id="deploy-reason" class="hint"></p><label>工作区入口<input id="deploy-url" readonly></label>
+<label>安装到哪台 SSH 主机<select id="deploy-profile"></select></label>
+<div class="form-pair"><label>SSH 主机或别名<input id="deploy-host" required></label><label>SSH 端口<input id="deploy-ssh-port" type="number" min="1" max="65535" value="22" required></label></div>
+<label>SSH 用户名<input id="deploy-user" placeholder="使用系统 SSH 配置时可留空"></label>
+<div class="form-pair"><label>服务监听 IP<input id="deploy-bind" required></label><label>服务端口<input id="deploy-port" type="number" min="1024" max="65535" required></label></div>
+<p class="hint">客户端先在 SSH 主机上核对端口。缺少服务时，sudo 用于安装依赖和启用用户服务；程序由当前 SSH 用户运行。隧道地址请填写源站的 SSH 主机与监听端口。</p>
+<p id="deploy-error" class="error"></p><button class="primary">通过 SSH 继续，按需授权 sudo</button></form></dialog>
 </body></html>

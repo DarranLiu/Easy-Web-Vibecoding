@@ -3,6 +3,8 @@ import asyncio
 import json
 from pathlib import Path
 import subprocess
+import shlex
+import re
 import sys
 
 import asyncssh
@@ -29,6 +31,24 @@ async def main():
             return username == "tester" and key == allowed
 
     async def shell(process):
+        if (process.command or "").startswith("bash -c "):
+            cmd = shlex.split(process.command)
+            assert cmd[0:2] == ["bash", "-c"] and "sudo -v" in cmd[2]
+            assert cmd[-4:-2] == ["127.0.0.1","18000"]
+            nonce = cmd[-2]
+            assert re.fullmatch("[0-9a-f]{32}", nonce)
+            process.stdout.write("fixture sudo approval required\n")
+            if (await process.stdin.readline()).strip() != "approve":
+                process.exit(1)
+                return
+            process.channel.set_echo(False)
+            process.stdout.write("EV_TOKEN_"+nonce+"\n")
+            token = (await process.stdin.readline()).strip()
+            assert re.fullmatch("[0-9a-f]{64}", token)
+            (root / "new-service-token").write_text(token)
+            process.stdout.write("EV_INSTALLED_"+nonce+"\n")
+            process.exit(0)
+            return
         if process.command:
             process.stdout.write(json.dumps({"host":"ssh-fixture","os":"Linux","cores":2,"time":1,"cpu":3,
                 "memory_total":4096,"memory_available":2048,"disk_total":4096,"disk_used":1024,"gpu":{"hosts":[]}}))

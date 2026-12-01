@@ -61,6 +61,7 @@ $("login-form").addEventListener("submit", async e => {
   try {
     address = await invoke("normalize_address",{address});
     $("address").value = address;
+    if (!await desktopDeploy.beforeLogin(address,seq)) return;
     const cfg = await invoke("connect", {address,token});
     if (seq !== generation) return;
     config = cfg; $("token").value = ""; $("connection-dialog").close();
@@ -189,13 +190,14 @@ function connectTab(t) {
       send(t,{type:"resize",cols:t.term.cols,rows:t.term.rows}); renderTabs();
     } else if (packet.type === "bytes") {
       const bytes = Uint8Array.from(atob(packet.data), ch => ch.charCodeAt(0));
+      if(t.s.deployment) desktopDeploy.packet(t,bytes);
       t.term.write(bytes, () => { if (t.key === key) send(t,{type:"painted"}); });
     }
   };
-  (t.s.native ? invoke("native_attach",{key,target:t.s.native,sftp:!!t.s.sftp,output}) : invoke("attach",{key,sid:t.s.id,output})).catch(e => { if (t.key === key) t.note = errorText(e); }).finally(() => {
+  (t.s.native ? invoke("native_attach",{key,target:t.s.native,sftp:!!t.s.sftp,deployment:t.s.deployment?.spec || null,output}) : invoke("attach",{key,sid:t.s.id,output})).catch(e => { if (t.key === key) t.note = errorText(e); }).finally(() => {
     if (t.key !== key || tabs.get(t.s.id) !== t) return;
     t.ready = false; t.key = null;
-    if (t.s.native) { t.s.alive = false; if (t.note.startsWith("已连接")) t.note = "终端已退出"; }
+    if (t.s.native) { if(t.s.deployment) desktopDeploy.finished(t); t.s.alive = false; if (t.note.startsWith("已连接")) t.note = "终端已退出"; }
     else if (t.s.alive) {
       t.note += " · 正在重连";
       t.retry = setTimeout(() => {
