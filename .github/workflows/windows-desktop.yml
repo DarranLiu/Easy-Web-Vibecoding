@@ -5,6 +5,10 @@ on:
     paths: ['desktop/**', 'frontend/vendor/**', 'backend/host_metrics.py', '.github/workflows/windows-desktop.yml']
   workflow_dispatch:
 
+concurrency:
+  group: windows-desktop-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
