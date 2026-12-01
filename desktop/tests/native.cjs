@@ -156,7 +156,7 @@ async function run() {
     await fs.writeFile(path.resolve(__dirname,"../tasks-preview.png"),Buffer.from(queueImage.data,"base64"));
     await js(peerShell+".querySelector('button').click()");
     await wait(terminalText+".includes('queue peer workspace')","attach to second host with duplicate ID");
-    await click("nav-tasks");await wait(original+"?.querySelector('button')!=null","original task remains available");
+    await click("nav-tasks");await wait(original+"?.querySelector('button')?.disabled===false","original task remains available");
     await js(original+".querySelector('button').click()");await wait(terminalText+".includes('training workspace')","return to original host");
     await click("nav-tasks");
     peer.kill();await once(peer,"exit");peer=null;
@@ -180,6 +180,17 @@ async function run() {
     assert.equal(await js("Object.values(localStorage).some(value=>value.includes("+JSON.stringify(generated)+"))"),false);
     assert.equal((await js(nativeText)).includes(generated),false);
     console.log("Passed native login, terminal bytes/input/resize, session creation/detach, file preview, GPU refresh and disconnect.");
+  } catch (e) {
+    if(cdp) {
+      const state=await cdp.evaluate(`({active:document.getElementById("server-label").dataset.address,selected,
+        status:document.getElementById("status").textContent,feedback:document.getElementById("task-feedback").textContent,
+        panels:[...document.querySelectorAll("dialog[open]")].map(d=>d.id),
+        rows:[...document.querySelectorAll(".task-row")].map(r=>[r.dataset.host,r.dataset.sid,r.querySelector("button")?.disabled]),
+        note:tabs.get(selected)?.note, ready:tabs.get(selected)?.ready,
+        text:tabs.has(selected)?Array.from({length:Math.min(8,tabs.get(selected).term.buffer.active.length)},(_,i)=>tabs.get(selected).term.buffer.active.getLine(i)?.translateToString(true)).join("|").slice(0,400):""})`).catch(()=>null);
+      console.error("Fixture window state",state);
+    }
+    throw e;
   } finally {
     cdp?.close(); if(app) app.kill(); service.kill(); sshServer.kill();peer?.kill();
     await fs.rm(profile,{force:true,recursive:true,maxRetries:5,retryDelay:200}).catch(()=>{});

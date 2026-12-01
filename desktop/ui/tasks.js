@@ -74,6 +74,7 @@ const taskBoard = (() => {
   async function refresh() {
     if($("tasks-page").hidden)return;
     const seq=++inventory;
+    render();
     try {
       const addresses=await invoke("task_hosts");if(seq!==inventory)return;
       for(const address of hosts.keys())if(!addresses.includes(address))hosts.delete(address);
