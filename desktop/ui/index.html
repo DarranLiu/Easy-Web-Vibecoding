@@ -1,48 +1,48 @@
-<!doctype html>
-<html lang="zh-CN">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Easy Vibe Desktop</title>
-  <link rel="stylesheet" href="vendor/xterm.min.css">
-  <link rel="stylesheet" href="workspace.css">
-  <script defer src="vendor/xterm.min.js"></script>
-  <script defer src="vendor/addon-fit.min.js"></script>
-  <script defer src="workspace.js"></script>
-</head>
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Easy Vibe Desktop</title>
+<link rel="stylesheet" href="vendor/xterm.min.css"><link rel="stylesheet" href="workspace.css">
+<script defer src="vendor/lucide.min.js"></script><script defer src="vendor/xterm.min.js"></script><script defer src="vendor/addon-fit.min.js"></script><script defer src="workspace.js"></script><script defer src="workbench.js"></script></head>
 <body>
-  <header class="bar">
-    <div class="brand"><b class="brandmark" aria-hidden="true">❯_</b> Easy Vibe <span>Desktop</span></div>
-    <div class="connection"><i class="dot" id="server-dot"></i><span id="server-label">尚未连接</span></div>
-    <button id="connection-button">连接服务器</button>
-  </header>
-  <div class="workspace">
-    <nav aria-label="远程会话">
-      <div class="heading"><h2>会话</h2><button class="icon" id="session-refresh" title="刷新会话" aria-label="刷新会话" disabled>↻</button></div>
-      <button class="new" id="new" disabled>＋ 新建终端</button>
-      <div id="sessions" class="scroll"></div>
-    </nav>
-    <main>
-      <section class="terminal-section">
-        <div class="tabstrip"><div id="tabs" aria-label="打开的终端"><span class="placeholder-tab">终端工作区</span></div><button id="split" aria-pressed="false" title="打开两个标签后并排显示" disabled>并排</button></div>
-        <div id="terminal-area">
-          <div id="welcome"><b class="prompt-mark">❯_</b><h1 id="welcome-title">连接你的工作区</h1><p id="welcome-text">接回服务器上的终端，同时查看训练任务的 GPU 占用。</p><button id="welcome-action" class="primary">连接服务器</button></div>
-          <div id="terminal-host" hidden></div>
-        </div>
-      </section>
-      <section class="file-section">
-        <div class="heading"><h2>远程文件</h2><code id="folder"></code><button class="icon" id="up" aria-label="上级目录" title="上级目录" disabled>↑</button><button class="icon" id="file-refresh" aria-label="刷新目录" title="刷新目录" disabled>↻</button></div>
-        <div id="files" class="scroll"><p class="empty">连接后可浏览项目目录。</p></div>
-      </section>
-    </main>
-    <aside aria-label="GPU 监控">
-      <div class="heading"><h2>GPU 监控</h2><button class="icon" id="gpu-refresh" title="立即采样" aria-label="立即采样" disabled>↻</button></div>
-      <div id="gpu" class="scroll"><p class="empty">等待服务器数据。</p></div>
-      <small id="sample">尚无采样</small>
-    </aside>
-  </div>
-  <footer><span id="status" role="status">就绪</span><span class="footer-brand">Easy Web Vibecoding</span></footer>
-
+<header class="titlebar"><div class="brand"><b>❯_</b> Easy Vibe</div><button id="command-search"><i data-symbol="Search"></i>搜索主机、会话、命令或笔记<kbd>Ctrl K</kbd></button><div class="window-actions"><button id="win-min" class="icon" aria-label="最小化" title="最小化" ><i data-symbol="Minus"></i></button><button id="win-max" class="icon" aria-label="最大化或还原" title="最大化或还原" ><i data-symbol="Square"></i></button><button id="win-close" class="icon" aria-label="关闭窗口" title="关闭窗口" ><i data-symbol="X"></i></button></div></header>
+<div class="shell">
+<nav class="rail" aria-label="工作台导航">
+<button id="nav-hosts" class="icon" aria-label="主机管理" title="主机管理" ><i data-symbol="Server"></i></button><button id="nav-terminal" class="icon" aria-label="终端工作区" title="终端工作区" ><i data-symbol="SquareTerminal"></i></button><button id="nav-files" class="icon" aria-label="文件" title="文件" ><i data-symbol="Folder"></i></button><button id="nav-snippets" class="icon" aria-label="命令片段" title="命令片段" ><i data-symbol="CodeXml"></i></button><button id="nav-notes" class="icon" aria-label="笔记" title="笔记" ><i data-symbol="NotebookPen"></i></button><button id="nav-monitor" class="icon" aria-label="资源监控" title="资源监控" ><i data-symbol="Activity"></i></button><span class="spacer"></span><button id="nav-search" class="icon" aria-label="全局搜索" title="全局搜索" ><i data-symbol="Search"></i></button><button id="nav-settings" class="icon" aria-label="工作台设置" title="工作台设置" ><i data-symbol="SlidersHorizontal"></i></button>
+</nav>
+<section id="host-page" class="host-page">
+<div class="library"><small>资料库</small><div id="library-filters"></div><small>分组</small><div id="group-list"></div><small>标签</small><div id="tag-list"></div></div>
+<main class="host-center"><div class="host-head"><div><h1 id="hosts-title">全部主机</h1><span id="hosts-count"></span></div><button class="primary" id="add-host">＋ 新建主机</button></div>
+<div class="host-filters"><label class="searchbox"><i data-symbol="Search"></i><input id="host-filter" placeholder="搜索名称、地址或标签"></label><select id="filter-protocol" aria-label="按协议筛选"><option value="">全部协议</option><option value="ssh">SSH</option><option value="easy">Easy 工作区</option><option value="local">本地终端</option></select><button id="view-list" class="icon" aria-label="列表视图" title="列表视图" ><i data-symbol="List"></i></button><button id="view-grid" class="icon" aria-label="网格视图" title="网格视图" ><i data-symbol="LayoutGrid"></i></button></div>
+<div id="host-columns"><span>名称</span><span>地址</span><span>标签</span><span>上次连接</span></div><div id="host-rows" class="scroll"></div></main>
+<aside id="host-info"><div class="dock-title"><strong>主机详情</strong><button id="edit-host" class="icon" aria-label="编辑主机" title="编辑主机" ><i data-symbol="Pencil"></i></button></div><div id="host-detail" class="scroll"></div></aside>
+</section>
+<div id="desk" class="desk" hidden>
+<div class="tabstrip"><div id="tabs"><span class="placeholder-tab">终端</span></div><button id="tabs-add" class="icon" aria-label="打开终端或会话" title="打开终端或会话" ><i data-symbol="Plus"></i></button><span class="spacer"></span><button id="toggle-monitor" class="icon" aria-label="切换监控面板" title="切换监控面板" ><i data-symbol="Activity"></i></button><button id="toggle-files" class="icon" aria-label="切换文件面板" title="切换文件面板" ><i data-symbol="Folder"></i></button><button id="session-picker" class="icon" aria-label="切换会话" title="切换会话" ><i data-symbol="PanelsTopLeft"></i></button></div>
+<div class="docks">
+<main id="working"><section class="terminal-section"><div class="terminal-tools">
+<i class="dot" id="server-dot"></i><strong id="server-label">尚未连接</strong><code id="term-path"></code><span class="spacer"></span>
+<button id="term-search" class="icon" aria-label="查找终端文字" title="查找终端文字" ><i data-symbol="Search"></i></button><button id="split" title="打开或合并双栏分屏" disabled>并排</button><button id="split-rows" class="icon" aria-label="上下分屏" title="上下分屏" ><i data-symbol="Rows2"></i></button><button id="split-three" class="icon" aria-label="三栏分屏" title="三栏分屏" ><i data-symbol="Columns3"></i></button><button id="new" class="icon" aria-label="新建终端" title="新建终端" ><i data-symbol="SquareTerminal"></i></button><button id="connection-button" class="icon" aria-label="连接 Easy 工作区" title="连接 Easy 工作区" ><i data-symbol="PlugZap"></i></button>
+</div><div id="terminal-area"><div id="welcome"><i data-symbol="SquareTerminal"></i><h1 id="welcome-title">打开终端</h1><p id="welcome-text">从主机列表开始，或接回已有的 Agent 会话。</p><button class="primary" id="welcome-action">连接工作区</button></div><div id="terminal-host" hidden></div>
+<div id="terminal-find" hidden><input id="find-text" placeholder="查找终端文字"><button id="find-next">下一处</button><button id="find-close" class="icon" aria-label="关闭查找" title="关闭查找" ><i data-symbol="X"></i></button></div>
+</div></section>
+<div id="resize-files" class="resize-y" role="separator" aria-label="调整文件面板高度" tabindex="0"></div>
+<section class="file-section" id="file-panel"><div class="dock-title"><i data-symbol="FolderOpen"></i><strong id="file-caption">文件</strong><span class="spacer"></span><button id="expand-files" class="icon" aria-label="展开文件区" title="展开文件区" ><i data-symbol="Maximize2"></i></button><button id="close-files" class="icon" aria-label="收起文件区" title="收起文件区" ><i data-symbol="X"></i></button></div>
+<div class="file-path"><button id="file-back" class="icon" aria-label="上一个目录" title="上一个目录" ><i data-symbol="ArrowLeft"></i></button><button id="up" class="icon" aria-label="上级目录" title="上级目录" ><i data-symbol="ArrowUp"></i></button><code id="folder"></code><span class="spacer"></span><button id="file-refresh" class="icon" aria-label="刷新目录" title="刷新目录" ><i data-symbol="RotateCw"></i></button></div>
+<div class="file-tools"><label class="searchbox"><i data-symbol="Search"></i><input id="file-filter" placeholder="筛选文件"></label><button id="file-upload" class="icon" aria-label="上传文件" title="上传文件" ><i data-symbol="Upload"></i></button><button id="file-download" class="icon" aria-label="下载选中的文件" title="下载选中的文件" ><i data-symbol="Download"></i></button><button id="file-mkdir" class="icon" aria-label="新建文件夹" title="新建文件夹" ><i data-symbol="FolderPlus"></i></button><button id="file-touch" class="icon" aria-label="新建文件" title="新建文件" ><i data-symbol="FilePlus"></i></button><button id="file-rename" class="icon" aria-label="重命名" title="重命名" ><i data-symbol="Pencil"></i></button><button id="file-copy" class="icon" aria-label="复制路径" title="复制路径" ><i data-symbol="Copy"></i></button></div>
+<div class="file-columns"><span>名称</span><span>大小</span><span>修改时间</span></div><div id="files" class="scroll"></div><div class="file-count" id="file-count">0 项</div></section></main>
+<div id="resize-monitor" class="resize-x" role="separator" aria-label="调整监控面板宽度" tabindex="0"></div>
+<aside id="monitor-panel"><div class="dock-title"><i data-symbol="Cpu"></i><strong>监控</strong><span class="spacer"></span><button id="gpu-refresh" class="icon" aria-label="立即采样" title="立即采样" ><i data-symbol="RotateCw"></i></button><button id="close-monitor" class="icon" aria-label="收起监控" title="收起监控" ><i data-symbol="X"></i></button></div>
+<div class="monitor-scroll scroll"><div class="monitor-host"><b class="host-chip"><i data-symbol="Server"></i></b><div><strong id="metric-host">当前主机</strong><small id="metric-os">等待连接</small></div></div>
+<div id="monitor-tabs"><button data-metric="overview">概览</button><button data-metric="gpu">GPU</button><button data-metric="disk">存储</button></div>
+<div id="system-cards"></div><div id="gpu"></div><div id="disk-cards" hidden></div></div><small id="sample">尚无采样</small></aside>
+</div></div></div>
+<footer><i class="dot"></i><span id="status" role="status">本地主机库</span><span class="spacer"></span><button id="footer-files"><i data-symbol="Folder"></i>文件</button><button id="footer-gpu"><i data-symbol="Activity"></i>GPU</button><button id="footer-agents"><i data-symbol="SquareTerminal"></i>Agent 会话</button></footer>
+<dialog id="session-dialog"><div class="dialog-head"><h2>会话</h2><button id="session-refresh" class="icon" aria-label="刷新运行中的会话" title="刷新运行中的会话" ><i data-symbol="RefreshCw"></i></button><button data-close>×</button></div><div class="session-actions"><button id="local-terminal"><i data-symbol="Terminal"></i>本地 PowerShell</button><button id="agent-new"><i data-symbol="Bot"></i>新建 Agent 或 Shell</button></div><div id="sessions" class="scroll"></div></dialog>
+<dialog id="host-dialog"><form id="host-form"><div class="dialog-head"><h2 id="host-form-title">新建主机</h2><button type="button" data-close>×</button></div>
+<label>显示名称<input id="asset-name" required maxlength="80"></label><label>连接类型<select id="asset-kind"><option value="ssh">SSH</option><option value="easy">Easy 工作区（Agent / tmux）</option><option value="local">本地 PowerShell</option></select></label>
+<div id="ssh-fields"><label>主机地址或 SSH 配置别名<input id="asset-host" placeholder="server.example" spellcheck="false"></label><div class="form-pair"><label>端口<input id="asset-port" type="number" min="1" max="65535" value="22"></label><label>用户名<input id="asset-user" autocomplete="off"></label></div><label>密钥路径（可选，也可用 ssh-agent）<input id="asset-identity" spellcheck="false"></label></div>
+<label id="easy-field" hidden>服务地址<input id="asset-url" type="url" placeholder="http://127.0.0.1:18000"></label><div class="form-pair"><label>分组<input id="asset-group" placeholder="未分组"></label><label>标签<input id="asset-tags" placeholder="用逗号分隔"></label></div><p id="asset-error" class="error"></p><button class="primary">保存主机</button></form></dialog>
+<dialog id="palette"><div class="dialog-head"><h2>全局搜索</h2><button data-close>×</button></div><input id="palette-query" placeholder="搜索主机、会话和命令"><div id="palette-items" class="scroll"></div></dialog>
+<dialog id="tools-dialog"><div class="dialog-head"><h2 id="tools-title"></h2><button data-close>×</button></div><div id="tools-body"></div></dialog>
+<dialog id="name-dialog"><form id="name-form"><div class="dialog-head"><h2 id="name-title"></h2><button type="button" data-close>×</button></div><label>名称<input id="name-input" required></label><p id="name-error" class="error"></p><button class="primary">确定</button></form></dialog>
   <dialog id="connection-dialog"><form id="login-form">
     <div class="dialog-head"><h2>连接服务器</h2><button type="button" class="icon" data-close aria-label="关闭">×</button></div>
     <label for="address">Easy Web Vibecoding 服务地址</label><input id="address" type="url" value="http://127.0.0.1:18000" placeholder="https://server.example" required spellcheck="false">
@@ -55,6 +55,6 @@
     <label for="kind">终端类型</label><select id="kind"></select><label for="cwd">服务器工作目录</label><input id="cwd" required spellcheck="false">
     <p id="create-error" class="error" role="alert"></p><button id="create" class="primary">创建并打开</button>
   </form></dialog>
-  <dialog id="preview-dialog"><div class="dialog-head"><h2 id="preview-title">文件预览</h2><button class="icon" data-close aria-label="关闭">×</button></div><small id="preview-meta"></small><pre id="preview"></pre></dialog>
-</body>
-</html>
+  <dialog id="preview-dialog"><div class="dialog-head"><h2 id="preview-title">文件预览</h2><button class="icon" data-close aria-label="关闭">×</button></div><small id="preview-meta"></small><pre id="preview"></pre><textarea id="editor" hidden></textarea><div class="dialog-actions"><button id="begin-edit">编辑文本</button><button id="save-edit" hidden>保存</button></div></dialog>
+
+</body></html>

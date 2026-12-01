@@ -24,6 +24,7 @@ struct Workspace {
 }
 
 struct Link {
+    native: bool,
     input: mpsc::Sender<Input>,
     _cancel: oneshot::Sender<()>,
 }
@@ -52,7 +53,7 @@ async fn connect(address: String, token: String, state: Desktop<'_>) -> Result<V
     let generation = {
         let mut w = state.lock().unwrap();
         w.generation += 1;
-        w.links.clear();
+        w.links.retain(|_, link| link.native);
         w.server = None;
         w.generation
     };
@@ -67,7 +68,7 @@ async fn connect(address: String, token: String, state: Desktop<'_>) -> Result<V
 fn disconnect(state: Desktop<'_>) {
     let mut w = state.lock().unwrap();
     w.generation += 1;
-    w.links.clear();
+    w.links.retain(|_, link| link.native);
     w.server = None;
 }
 
@@ -118,7 +119,7 @@ async fn native_attach(key: String, target: native::Target, sftp: bool, output: 
     {
         let mut w = state.lock().unwrap();
         if w.links.contains_key(&key) { return Err("会话已打开".into()); }
-        w.links.insert(key.clone(), Link { input: tx, _cancel: cancel });
+        w.links.insert(key.clone(), Link { native: true, input: tx, _cancel: cancel });
     }
     let result = tokio::select! {
         r = native::terminal(target, sftp, rx, output) => r,
@@ -136,7 +137,7 @@ async fn attach(key: String, sid: String, output: Channel<Output>, state: Deskto
         let mut w = state.lock().unwrap();
         let req = w.server.as_ref().ok_or("请先连接服务器")?.websocket(&sid)?;
         if w.links.contains_key(&key) { return Err("终端已连接".into()); }
-        w.links.insert(key.clone(), Link { input: tx, _cancel: cancel });
+        w.links.insert(key.clone(), Link { native: false, input: tx, _cancel: cancel });
         req
     };
     let result = tokio::select! {
@@ -156,10 +157,22 @@ async fn terminal_input(key: String, message: Input, state: Desktop<'_>) -> Resu
 #[tauri::command]
 fn detach(key: String, state: Desktop<'_>) { state.lock().unwrap().links.remove(&key); }
 
+#[tauri::command]
+fn window_action(op: String, window: tauri::Window) -> Result<()> {
+    let result = match op.as_str() {
+        "min" => window.minimize(),
+        "max" => if window.is_maximized().map_err(|e| e.to_string())? {window.unmaximize()} else {window.maximize()},
+        "close" => window.close(),
+        "drag" => window.start_dragging(),
+        _ => return Err("未知窗口操作".into()),
+    };
+    result.map_err(|e| e.to_string())
+}
+
 fn main() {
     tauri::Builder::default()
         .manage(Mutex::new(Workspace::default()))
-        .invoke_handler(tauri::generate_handler![connect, disconnect, read_resource, new_session, attach, terminal_input, detach, native_attach, files::browse, files::change_file, files::transfer, metrics::sample])
+        .invoke_handler(tauri::generate_handler![connect, disconnect, read_resource, new_session, attach, terminal_input, detach, native_attach, files::browse, files::change_file, files::transfer, metrics::sample, window_action])
         .run(tauri::generate_context!())
         .expect("start Easy Vibe Desktop");
 }

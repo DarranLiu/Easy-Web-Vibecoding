@@ -1,29 +1,19 @@
-# Easy Vibe Desktop · Windows 预览版
+# Easy Vibe Desktop · Windows x64
 
-在 Windows 10/11 x64 上运行的 Easy Web Vibecoding 客户端。服务端继续在 Linux 上运行。桌面工作区使用 Rust、Tauri 2 和 WebView2，终端使用仓库内的 xterm.js。
+解压 ZIP，双击 `easy-vibe-desktop.exe`。需要 Windows 10/11 x64 和 Microsoft Edge WebView2 Runtime。主机资料、布局、命令片段和笔记保存在此 Windows 用户的应用数据中。访问令牌和登录 Cookie 仅保存在本次连接的内存中。
 
-## 连接服务器
+## 三种连接
 
-1. 在已有 Linux 服务端启动 Easy Web Vibecoding。需要连接的编码工具应已在该服务器配置完成。
-2. 如果服务仅监听服务器本机，在 Windows PowerShell 中运行 `ssh -N -L 18000:127.0.0.1:8000 用户名@服务器`，使用期间保持此窗口打开。若已有 HTTPS 服务可直接使用其地址。
-3. 解压 Windows x64 构建产物，启动 `easy-vibe-desktop.exe`。点击“连接服务器”，填入 `http://127.0.0.1:18000` 或 HTTPS 地址，以及服务签发的访问令牌。
-4. 左栏选择运行中的会话，或点击“新建终端”。打开两个标签后可点击“并排”，分别在两个终端中输入。下栏可进入当前会话的目录并预览文本。右栏按服务端配置显示多主机、多卡的利用率、显存与进程。
+- **本机 PowerShell**：在主机库双击本机即可打开。文件区从 Windows 用户目录开始，监控显示本机 CPU、内存、网络和系统盘。
+- **SSH**：选择「新建主机」，填写主机地址、用户名、端口和可选的私钥路径。交互终端使用 Windows OpenSSH，首次连接时请核对主机指纹。图形文件区使用 SFTP，后台文件和监控连接需要已经信任该主机，且通过密钥或 ssh-agent 免交互登录。在主机详情也可单独打开交互式 SFTP。SSH 系统指标需要远端 Linux 和 Python 3，NVIDIA GPU 读数还需要 nvidia-smi。
+- **Easy 工作区**：连接运行 Easy Web Vibecoding 的 Linux 服务，填写 HTTPS 地址和服务端令牌。使用 SSH 隧道时可先执行 `ssh -N -L 18000:127.0.0.1:8000 用户名@服务器`，再连接 `http://127.0.0.1:18000`。从会话选择器接回 tmux 或新建服务器支持的 Agent。关闭 Easy 标签后任务继续运行。关闭本机或直接 SSH 标签会结束该终端连接。
 
-退出桌面应用或关闭标签会分离客户端，服务器上的 tmux 任务继续运行。地址可以记住，访问令牌和登录 Cookie 仅保存在进程内存中。远程主机需要正常的 HTTPS 证书；本机回环地址支持 HTTP。
+## 使用工作台
 
-## 从源码运行
+主机可收藏、分组、加标签和搜索。双击连接，Ctrl+K 可搜索主机、会话、命令片段和笔记。打开多个标签后选择并排、上下或三栏。拖动文件区上沿或监控区左沿可调整大小。单击文件以选择，双击目录以进入、双击文本以预览。文件工具栏支持上传、下载、新建和重命名。Easy 工作区支持带版本检查的文本保存。
 
-安装 Rust stable MSVC、Visual Studio C++ 生成工具和 Microsoft Edge WebView2 Evergreen Runtime。在完整仓库中运行：
+监控显示当前主机的实测指标。「GPU」页在 Easy 模式下保留服务端的多节点、多卡及进程明细。在已有服务端查看 CPU、内存和网络趋势需要带 `/api/system` 的后端。旧服务仍可用原有会话、文件和 GPU 接口。本机 Windows 的监控不包含 GPU 采样。直接 SSH 会话与图形文件区的目录可分别导航。
 
-```powershell
-cd desktop
-cargo run --release --locked
-```
+## 开发
 
-生成程序位于 `target/release/easy-vibe-desktop.exe`。通常 Windows 11 已安装 WebView2。便携版不包含运行时。使用 GitHub Actions 的 Windows desktop 工作流也可生成 ZIP，其中含有 EXE、许可证以及 SHA-256 校验值。
-
-## 服务协议
-
-Rust 先调用 `POST /api/login`，以本次登录的 Cookie 访问 HTTP 和终端 WebSocket。UI 通过类型受限的本地 IPC 使用会话、文件、GPU 和终端操作。终端输入与尺寸使用 JSON，输出保留原始字节交由 xterm.js 解码。GPU 数据来自服务端配置的采样主机。
-
-Windows 工作流启动编译好的 EXE，并通过本机临时服务验证登录、WebSocket Cookie、分段中文输出、输入回传、窗口尺寸、双栏会话、带特殊字符的文件路径及多卡展示。工作流的预览图使用测试数据。
+安装 Rust stable MSVC、Visual Studio C++ 生成工具和 WebView2，在完整仓库的 `desktop` 目录执行 `cargo run --release --locked`。Windows Actions 编译最终 EXE，并通过 WebView2 操作真实窗口。CI 截图里的远程会话和 GPU 数值来自测试服务。

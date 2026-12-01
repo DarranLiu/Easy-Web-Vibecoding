@@ -2,7 +2,7 @@ name: Windows desktop
 on:
   push:
     branches: [desktop/windows-rust, main]
-    paths: ['desktop/**', 'frontend/vendor/**', '.github/workflows/windows-desktop.yml']
+    paths: ['desktop/**', 'frontend/vendor/**', 'backend/host_metrics.py', '.github/workflows/windows-desktop.yml']
   workflow_dispatch:
 
 permissions:
@@ -28,15 +28,6 @@ jobs:
           restore-keys: |
             desktop-msvc-v1-${{ hashFiles('desktop/Cargo.toml', 'desktop/Cargo.lock') }}-
             desktop-msvc-v1-
-      - name: Resolve workbench dependencies for the source lock
-        run: |
-          cargo update --workspace
-          $bytes = [IO.File]::ReadAllBytes((Resolve-Path Cargo.lock))
-          $buffer = [IO.MemoryStream]::new()
-          $zipper = [IO.Compression.GZipStream]::new($buffer, [IO.Compression.CompressionMode]::Compress, $true)
-          $zipper.Write($bytes, 0, $bytes.Length)
-          $zipper.Dispose()
-          Write-Output ("WORKBENCH_LOCK " + [Convert]::ToBase64String($buffer.ToArray()))
       - name: Build the client
         run: cargo build --release --locked
       - name: Test the client
@@ -55,7 +46,7 @@ jobs:
       - name: Package portable client
         run: |
           New-Item -ItemType Directory dist
-          Copy-Item target/release/easy-vibe-desktop.exe, README.md, ../LICENSE, ../frontend/vendor/XTERM-LICENSE.txt dist/
+          Copy-Item target/release/easy-vibe-desktop.exe, README.md, ../LICENSE, ../frontend/vendor/XTERM-LICENSE.txt, ../frontend/vendor/lucide-LICENSE.txt dist/
           Get-FileHash dist/easy-vibe-desktop.exe | ForEach-Object { "$($_.Hash.ToLower())  easy-vibe-desktop.exe" } | Set-Content -Encoding ascii dist/SHA256.txt
       - uses: actions/upload-artifact@v4
         with:

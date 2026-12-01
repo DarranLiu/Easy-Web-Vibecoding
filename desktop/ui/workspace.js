@@ -9,7 +9,7 @@ const make = (tag, cls, value) => {
 const {invoke, Channel} = window.__TAURI__.core;
 const tabs = new Map();
 let generation = 0, config = null, sessions = [], selected = null;
-let splitPair = null;
+let splitPair = null, layoutKind = "cols";
 let folder = "", parent = null, fileSeq = 0, previewSeq = 0;
 let gpuBusy = null, sessionsSeq = 0;
 const read = (resource, path = "", refresh = false) => invoke("read_resource", {resource, path, refresh});
@@ -22,12 +22,12 @@ const types = {shell:"Shell", claude:"Claude Code", codex:"Codex", opencode:"Ope
 function action(id, fn) { $(id).addEventListener("click", fn); }
 function show(id) { if (!$(id).open) $(id).showModal(); }
 function panelState() {
-  for (const id of ["new","file-refresh","gpu-refresh","session-refresh"]) $(id).disabled = !config;
-  $("connection-button").textContent = config ? "断开连接" : "连接服务器";
-  $("server-dot").classList.toggle("live", !!config);
-  $("welcome-title").textContent = config ? "选择一个会话" : "连接你的工作区";
-  $("welcome-text").textContent = config ? "在左侧接回运行中的终端，或在服务器上创建一个新会话。" : "接回服务器上的终端，同时查看训练任务的 GPU 占用。";
-  $("welcome-action").textContent = config ? "新建终端" : "连接服务器";
+  $("new").disabled = !config && !tabs.size;
+  $("session-refresh").disabled = !config;
+  $("connection-button").title = config ? "断开 Easy 工作区" : "连接 Easy 工作区";
+  $("welcome-title").textContent = config ? "选择会话" : "打开终端";
+  $("welcome-text").textContent = config ? "接回服务器上的 Agent 或 Shell 会话。" : "从主机库打开 SSH 或本地 PowerShell。";
+  $("welcome-action").textContent = config ? "打开会话" : "连接 Easy 工作区";
 }
 function loginDialog() { $("login-error").textContent = ""; show("connection-dialog"); }
 function createDialog() {
@@ -41,12 +41,10 @@ function createDialog() {
 }
 function clearWorkspace() {
   generation++;
-  for (const tab of [...tabs.values()]) disposeTab(tab);
-  selected = null; splitPair = null; sessions = []; config = null; folder = ""; parent = null;
-  fileSeq++; previewSeq++; sessionsSeq++; gpuBusy = null;
-  $("folder").textContent = ""; $("server-label").textContent = "尚未连接"; $("up").disabled = true;
-  $("gpu").replaceChildren(empty("等待服务器数据。")); $("sample").textContent = "尚无采样";
-  $("files").replaceChildren(empty("连接后可浏览项目目录。")); $("preview").textContent = "";
+  for (const tab of [...tabs.values()]) if (!tab.s.native) disposeTab(tab);
+  sessions = []; config = null; sessionsSeq++; gpuBusy = null;
+  selected = tabs.has(selected) ? selected : [...tabs.keys()].at(-1) || null;
+  workbench.context(tabs.get(selected),true);
   renderSessions(); renderTabs(); panelState();
 }
 async function disconnect() {
@@ -64,7 +62,7 @@ $("login-form").addEventListener("submit", async e => {
     config = cfg; $("token").value = ""; $("connection-dialog").close();
     try { localStorage.setItem("vibe-address",address); } catch {}
     $("server-label").textContent = address; panelState(); status("已连接");
-    void loadSessions(); void loadFiles(config.defaultDir || ""); void loadGpu();
+    workbench.connected(address); void loadSessions();
   } catch (err) {
     if (seq === generation) { $("login-error").textContent = errorText(err); status("连接失败"); }
   } finally { $("login").disabled = false; }
@@ -92,6 +90,7 @@ async function loadSessions() {
     if (id !== sessionsSeq || seq !== generation) return;
     sessions = data.sessions || [];
     for (const t of tabs.values()) {
+      if (t.s.native) continue;
       const updated = sessions.find(s => s.id === t.s.id);
       if (updated) t.s = updated;
       if (!updated || !updated.alive) {
@@ -110,7 +109,7 @@ function renderSessions() {
     const b = make("button","session" + (s.id === selected ? " current":""));
     b.disabled = !s.alive; b.title = (s.cwd || "") + (s.alive ? "" : " · 已停止");
     b.append(make("i","dot" + (s.alive ? " live":"")),make("span","session-name",liveName(s)),make("small","",(s.harnessName || types[s.type] || s.type || "") + (s.alive ? "" : " · 已停止")));
-    b.onclick = () => openTab(s); list.append(b);
+    b.onclick = () => { $("session-dialog").close(); openTab(s); }; list.append(b);
   }
 }
 function renderTabs() {
@@ -120,7 +119,7 @@ function renderTabs() {
     const box = make("div","tab" + (selected === t.s.id ? " active":""));
     const name = make("button","tab-title",liveName(t.s)); name.title = t.note;
     name.onclick = () => selectTab(t);
-    const close = make("button","icon","×"); close.title = "分离会话"; close.setAttribute("aria-label","分离 " + liveName(t.s));
+    const close = make("button","icon","×"); close.title = t.s.native ? "关闭终端" : "分离会话"; close.setAttribute("aria-label","分离 " + liveName(t.s));
     close.onclick = () => {
       const wasActive = selected === t.s.id;
       const other = splitPair?.find(id => id !== t.s.id);
@@ -128,7 +127,7 @@ function renderTabs() {
       if (wasActive) {
         selected = null;
         const next = tabs.get(other) || [...tabs.values()].at(-1);
-        if (next) selectTab(next); else status("已分离，服务器任务继续运行。");
+        if (next) selectTab(next); else { workbench.context(null,true); status(t.s.native ? "终端已关闭" : "已分离，服务器任务继续运行。"); }
       }
       renderSessions(); renderTabs();
     };
@@ -136,7 +135,9 @@ function renderTabs() {
   }
   $("terminal-host").hidden = !tabs.size; $("welcome").hidden = !!tabs.size;
   $("terminal-host").classList.toggle("split", !!splitPair);
-  $("split").disabled = tabs.size < 2;
+  $("split").disabled = $("split-rows").disabled = tabs.size < 2;
+  $("split-three").disabled = tabs.size < 3;
+  $("terminal-host").classList.toggle("rows", !!splitPair && layoutKind === "rows");
   $("split").setAttribute("aria-pressed",String(!!splitPair));
   $("split").textContent = splitPair ? "合并视图" : "并排";
   for (const item of tabs.values()) {
@@ -163,7 +164,7 @@ function selectTab(t) {
     if (tabs.get(selected) !== t) return;
     t.fit.fit(); t.term.focus(); status(t.note);
   });
-  if (t.s.cwd && t.s.cwd !== folder) void loadFiles(t.s.cwd);
+  workbench.context(t);
 }
 function send(t, message) {
   if (!t.ready) return;
@@ -187,10 +188,11 @@ function connectTab(t) {
       t.term.write(bytes, () => { if (t.key === key) send(t,{type:"painted"}); });
     }
   };
-  invoke("attach",{key,sid:t.s.id,output}).catch(e => { if (t.key === key) t.note = errorText(e); }).finally(() => {
+  (t.s.native ? invoke("native_attach",{key,target:t.s.native,sftp:!!t.s.sftp,output}) : invoke("attach",{key,sid:t.s.id,output})).catch(e => { if (t.key === key) t.note = errorText(e); }).finally(() => {
     if (t.key !== key || tabs.get(t.s.id) !== t) return;
     t.ready = false; t.key = null;
-    if (t.s.alive) {
+    if (t.s.native) { t.s.alive = false; if (t.note.startsWith("已连接")) t.note = "终端已退出"; }
+    else if (t.s.alive) {
       t.note += " · 正在重连";
       t.retry = setTimeout(() => {
         if (tabs.get(t.s.id) !== t || !t.s.alive) return;
@@ -203,10 +205,11 @@ function connectTab(t) {
   });
 }
 function openTab(s) {
+  workbench.page("desk");
   if (tabs.has(s.id)) { selectTab(tabs.get(s.id)); return; }
   const surface = make("div","surface");
   $("terminal-host").hidden = false; $("terminal-host").append(surface);
-  const term = new Terminal({cursorBlink:true, scrollback:5000, fontSize:14, fontFamily:'"Cascadia Mono",Consolas,"Microsoft YaHei UI",monospace',theme:{background:"#10151c",foreground:"#d9e4eb",cursor:"#9ceac5",selectionBackground:"#365446"}});
+  const term = new Terminal({cursorBlink:true, scrollback:5000, fontSize:workbench.fontSize(), fontFamily:'"Cascadia Mono",Consolas,"Microsoft YaHei UI",monospace',theme:{background:"#171719",foreground:"#dedee2",cursor:"#e0e3e8",selectionBackground:"#384c66"}});
   const fit = new FitAddon.FitAddon(); term.loadAddon(fit); term.open(surface);
   const t = {s,surface,term,fit,ready:false,key:null,delay:1000,note:"正在连接…",queue:Promise.resolve()};
   t.observer = new ResizeObserver(() => { if (!surface.hidden && tabs.has(s.id)) fit.fit(); });
@@ -214,9 +217,15 @@ function openTab(s) {
   surface.addEventListener("focusin", () => { if (splitPair && selected !== s.id) selectTab(t); });
   term.onData(data => send(t,{type:"input",data}));
   term.onResize(({cols,rows}) => send(t,{type:"resize",cols,rows}));
+  term.attachCustomKeyEventHandler(ev => {
+    if (ev.type !== "keydown" || !ev.ctrlKey || !ev.shiftKey) return true;
+    if (ev.code === "KeyC" && term.hasSelection()) { void navigator.clipboard.writeText(term.getSelection()).catch(status); return false; }
+    if (ev.code === "KeyV") { void navigator.clipboard.readText().then(v => { if (v && tabs.get(selected) === t) term.paste(v); }).catch(status); return false; }
+    return true;
+  });
   let remainder = 0;
   term.attachCustomWheelEventHandler(ev => {
-    if (term.modes.mouseTrackingMode !== "none" || ev.ctrlKey) return true;
+    if (s.native || term.modes.mouseTrackingMode !== "none" || ev.ctrlKey) return true;
     const rect = surface.getBoundingClientRect();
     const height = Math.max(1,rect.height / term.rows);
     const delta = ev.deltaY * (ev.deltaMode === 1 ? 1 : ev.deltaMode === 2 ? term.rows : 1 / height);
@@ -236,29 +245,47 @@ function fileSize(n) {
   if (n < 1048576) return (n/1024).toFixed(1) + " KiB";
   return (n/1048576).toFixed(1) + " MiB";
 }
+let entries = [], fileSelection = null, activePreview = null;
+function targetNow() { return tabs.get(selected)?.s.native || null; }
+function drawFiles() {
+  const filter = $("file-filter").value.toLocaleLowerCase();
+  const visible = entries.filter(f => f.name.toLocaleLowerCase().includes(filter));
+  const rows = visible.map(f => {
+    const dir = f.type === "dir", row = make("button","file-row" + (f.path === fileSelection?.path ? " selected" : ""));
+    const name = make("span","file-name"); name.append(workbench.icon(dir ? "Folder" : "File"),document.createTextNode(f.name));
+    const mtime = Number(f.mtime);
+    row.append(name,make("span","file-size",dir ? "—" : fileSize(f.size)),make("span","file-date",mtime > 0 ? new Date(mtime*1000).toLocaleString("zh-CN",{hour12:false}) : "—"));
+    row.title = f.path;
+    row.onclick = () => { fileSelection=f; for(const b of $("files").children) b.classList.toggle("selected", b===row); workbench.fileButtons(); };
+    const open = () => dir ? loadFiles(f.path) : preview(f);
+    row.ondblclick = open; row.onkeydown = e => { if(e.key==="Enter") {e.preventDefault();open();} };
+    return row;
+  });
+  $("files").replaceChildren(...(rows.length ? rows : [empty(entries.length ? "没有匹配的文件" : "目录为空")]));
+  $("file-count").textContent = visible.length+" / "+entries.length+" 项"; workbench.fileButtons();
+}
 async function loadFiles(path) {
-  if (!config) return;
-  const id = ++fileSeq;
+  const target=targetNow(), id=++fileSeq; if (!config && !target) return;
   try {
-    const data = await read("files",path);
+    const data=target ? await invoke("browse",{target,path,preview:false}) : await read("files",path);
     if (id !== fileSeq) return;
-    folder = data.path || ""; parent = data.parent ?? (folder ? "" : null);
-    $("folder").textContent = folder || "根目录"; $("folder").title = folder;
-    $("up").disabled = parent === null;
-    const rows = (data.entries || []).map(f => {
-      const dir = f.type === "dir", b = make("button","file-row");
-      b.append(make("span","file-type",dir?"DIR":"FILE"),make("span","file-name",f.name),make("span","file-size",dir?"›":fileSize(f.size)));
-      b.title = f.path; b.onclick = () => dir ? loadFiles(f.path) : preview(f); return b;
-    });
-    $("files").replaceChildren(...(rows.length ? rows : [empty("目录为空。")]));
-  } catch (e) { if (id === fileSeq) { $("files").replaceChildren(empty(errorText(e))); status(errorText(e)); } }
+    const next=data.path || ""; workbench.recordFolder(folder,next);
+    folder=next; parent=data.parent ?? null; fileSelection=null;
+    $("folder").textContent=folder || "根目录"; $("folder").title=folder; $("up").disabled=parent===null;
+    entries=(data.entries || []).slice().sort((a,b)=>(b.type==="dir")-(a.type==="dir") || a.name.localeCompare(b.name,"zh-CN",{numeric:true}));
+    $("term-path").textContent=folder; drawFiles();
+  } catch(e) { if(id===fileSeq) {entries=[]; fileSelection=null; workbench.fileFailure(); $("files").replaceChildren(empty(errorText(e)));} }
 }
 async function preview(f) {
-  const id = ++previewSeq; $("preview-title").textContent = f.name; $("preview").textContent = "读取中…"; $("preview-meta").textContent = ""; show("preview-dialog");
+  const id=++previewSeq,target=targetNow(); activePreview=null;
+  $("preview-title").textContent=f.name; $("preview").textContent="读取中…"; $("preview-meta").textContent="";
+  $("preview").hidden=false; $("editor").hidden=true; $("save-edit").hidden=true; $("begin-edit").hidden=true; show("preview-dialog");
   try {
-    const d = await read("preview",f.path); if (id !== previewSeq) return;
-    $("preview").textContent = d.text || ""; $("preview-meta").textContent = [d.encoding,fileSize(d.size),d.truncated?"仅显示文件开头":""].filter(Boolean).join(" · ");
-  } catch (e) { if (id === previewSeq) $("preview").textContent = errorText(e); }
+    const d=target ? await invoke("browse",{target,path:f.path,preview:true}) : await read("preview",f.path);
+    if (id!==previewSeq) return;
+    $("preview").textContent=d.text || ""; $("preview-meta").textContent=[d.encoding,fileSize(f.size ?? d.size),d.truncated?"仅显示文件开头":""].filter(Boolean).join(" · ");
+    activePreview={id,path:f.path}; $("begin-edit").hidden=!!target || !!d.truncated;
+  } catch(e) {if(id===previewSeq) $("preview").textContent=errorText(e);}
 }
 function metric(card,label,value,percentage,cls) {
   const row = make("div","pair"); row.append(make("span","",label),make("b","",value)); card.append(row);
@@ -291,26 +318,30 @@ function gpuHost(h, expanded) {
   return host;
 }
 async function loadGpu(force = false) {
-  if (!config || gpuBusy === generation) return;
+  if (!config || targetNow() || gpuBusy === generation) return;
   const seq = generation; gpuBusy = seq;
   try {
-    const data = await read("gpu","",force); if (seq !== generation) return;
+    const data = await read("gpu","",force); if (seq !== generation || targetNow()) return;
     const expanded = new Set([...$("gpu").querySelectorAll("details[open]")].map(d => d.dataset.key));
     const hosts = (data.hosts || []).map(h => gpuHost(h,expanded));
     $("gpu").replaceChildren(...(hosts.length?hosts:[empty("服务端尚未配置 GPU 主机。")]));
     $("sample").textContent = "最近获取 " + new Date().toLocaleTimeString("zh-CN",{hour12:false});
-  } catch (e) { if (seq === generation) { $("gpu").replaceChildren(empty(errorText(e))); $("sample").textContent = "获取失败"; } }
+  } catch (e) { if (seq === generation && !targetNow()) { $("gpu").replaceChildren(empty(errorText(e))); $("sample").textContent = "获取失败"; } }
   finally { if (gpuBusy === seq) gpuBusy = null; }
 }
 for (const b of document.querySelectorAll("[data-close]")) b.onclick = () => b.closest("dialog").close();
 action("connection-button",() => config ? disconnect() : loginDialog());
-action("welcome-action",() => config ? createDialog() : loginDialog()); action("new",createDialog);
-action("session-refresh",loadSessions); action("gpu-refresh",() => loadGpu(true)); action("file-refresh",() => loadFiles(folder)); action("up",() => { if (parent !== null) void loadFiles(parent); });
-action("split",() => {
-  if (tabs.size < 2) return;
-  splitPair = splitPair ? null : [selected,[...tabs.keys()].find(id => id !== selected)];
+action("welcome-action",() => config ? workbench.sessionPicker() : loginDialog());
+action("new",() => { const t=tabs.get(selected); if(t?.s.native) workbench.nativeTab(t.s.profile,t.s.sftp); else if(config) createDialog(); else workbench.sessionPicker(); });
+action("session-refresh",loadSessions); action("gpu-refresh",()=>workbench.refresh(true));
+action("file-refresh",()=>loadFiles(folder)); action("up",()=>{ if(parent!==null) void loadFiles(parent); });
+function setLayout(kind,count) {
+  if (tabs.size<count || !tabs.has(selected)) return;
+  const same=splitPair?.length===count && layoutKind===kind;
+  layoutKind=kind; splitPair=same ? null : [selected,...[...tabs.keys()].filter(id=>id!==selected).slice(0,count-1)];
   selectTab(tabs.get(selected));
-});
+}
+action("split",()=>setLayout("cols",2)); action("split-rows",()=>setLayout("rows",2)); action("split-three",()=>setLayout("cols",3));
 try { $("address").value = localStorage.getItem("vibe-address") || $("address").value; } catch {}
-setInterval(() => { if (config && !document.hidden) { void loadGpu(); void loadSessions(); } },10000);
+setInterval(() => { if (config && !document.hidden) { void loadSessions(); } },10000);
 panelState();
