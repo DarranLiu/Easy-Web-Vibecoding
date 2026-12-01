@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Easy Vibe Desktop</title>
+  <link rel="stylesheet" href="vendor/xterm.min.css">
+  <link rel="stylesheet" href="workspace.css">
+  <script defer src="vendor/xterm.min.js"></script>
+  <script defer src="vendor/addon-fit.min.js"></script>
+  <script defer src="workspace.js"></script>
+</head>
+<body>
+  <header class="bar">
+    <div class="brand"><b class="brandmark" aria-hidden="true">❯_</b> Easy Vibe <span>Desktop</span></div>
+    <div class="connection"><i class="dot" id="server-dot"></i><span id="server-label">尚未连接</span></div>
+    <button id="connection-button">连接服务器</button>
+  </header>
+  <div class="workspace">
+    <nav aria-label="远程会话">
+      <div class="heading"><h2>会话</h2><button class="icon" id="session-refresh" title="刷新会话" aria-label="刷新会话" disabled>↻</button></div>
+      <button class="new" id="new" disabled>＋ 新建终端</button>
+      <div id="sessions" class="scroll"></div>
+    </nav>
+    <main>
+      <section class="terminal-section">
+        <div id="tabs" aria-label="打开的终端"><span class="placeholder-tab">终端工作区</span></div>
+        <div id="terminal-area">
+          <div id="welcome"><b class="prompt-mark">❯_</b><h1 id="welcome-title">连接你的工作区</h1><p id="welcome-text">接回服务器上的终端，同时查看训练任务的 GPU 占用。</p><button id="welcome-action" class="primary">连接服务器</button></div>
+          <div id="terminal-host" hidden></div>
+        </div>
+      </section>
+      <section class="file-section">
+        <div class="heading"><h2>远程文件</h2><code id="folder"></code><button class="icon" id="up" aria-label="上级目录" title="上级目录" disabled>↑</button><button class="icon" id="file-refresh" aria-label="刷新目录" title="刷新目录" disabled>↻</button></div>
+        <div id="files" class="scroll"><p class="empty">连接后可浏览项目目录。</p></div>
+      </section>
+    </main>
+    <aside aria-label="GPU 监控">
+      <div class="heading"><h2>GPU 监控</h2><button class="icon" id="gpu-refresh" title="立即采样" aria-label="立即采样" disabled>↻</button></div>
+      <div id="gpu" class="scroll"><p class="empty">等待服务器数据。</p></div>
+      <small id="sample">尚无采样</small>
+    </aside>
+  </div>
+  <footer><span id="status" role="status">就绪</span><span class="footer-brand">Easy Web Vibecoding</span></footer>
+
+  <dialog id="connection-dialog"><form id="login-form">
+    <div class="dialog-head"><h2>连接服务器</h2><button type="button" class="icon" data-close aria-label="关闭">×</button></div>
+    <label for="address">Easy Web Vibecoding 服务地址</label><input id="address" type="url" value="http://127.0.0.1:18000" placeholder="https://server.example" required spellcheck="false">
+    <label for="token">访问令牌</label><input id="token" type="password" autocomplete="off" placeholder="服务端关闭认证时可留空">
+    <p class="hint">使用 SSH 隧道时，填写本机转发地址。令牌仅用于本次连接。</p><p id="login-error" class="error" role="alert"></p>
+    <button id="login" class="primary">连接工作区</button>
+  </form></dialog>
+  <dialog id="new-dialog"><form id="create-form">
+    <div class="dialog-head"><h2>新建终端</h2><button type="button" class="icon" data-close aria-label="关闭">×</button></div>
+    <label for="kind">终端类型</label><select id="kind"></select><label for="cwd">服务器工作目录</label><input id="cwd" required spellcheck="false">
+    <p id="create-error" class="error" role="alert"></p><button id="create" class="primary">创建并打开</button>
+  </form></dialog>
+  <dialog id="preview-dialog"><div class="dialog-head"><h2 id="preview-title">文件预览</h2><button class="icon" data-close aria-label="关闭">×</button></div><small id="preview-meta"></small><pre id="preview"></pre></dialog>
+</body>
+</html>

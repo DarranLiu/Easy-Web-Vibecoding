@@ -1,0 +1,294 @@
+"use strict";
+const $ = id => document.getElementById(id);
+const make = (tag, cls, value) => {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (value !== undefined) node.textContent = value;
+  return node;
+};
+const {invoke, Channel} = window.__TAURI__.core;
+const tabs = new Map();
+let generation = 0, config = null, sessions = [], selected = null;
+let folder = "", parent = null, fileSeq = 0, previewSeq = 0;
+let gpuBusy = null, sessionsSeq = 0;
+const read = (resource, path = "", refresh = false) => invoke("read_resource", {resource, path, refresh});
+const status = message => { $("status").textContent = String(message); };
+const empty = message => make("p", "empty", message);
+const errorText = error => String(error?.message || error);
+const liveName = s => s.name || s.title || s.id;
+const gb = value => Number.isFinite(value) ? (value / 1024).toFixed(1) : "—";
+const types = {shell:"Shell", claude:"Claude Code", codex:"Codex", opencode:"OpenCode", antigravity:"Antigravity"};
+function action(id, fn) { $(id).addEventListener("click", fn); }
+function show(id) { if (!$(id).open) $(id).showModal(); }
+function panelState() {
+  for (const id of ["new","file-refresh","gpu-refresh","session-refresh"]) $(id).disabled = !config;
+  $("connection-button").textContent = config ? "断开连接" : "连接服务器";
+  $("server-dot").classList.toggle("live", !!config);
+  $("welcome-title").textContent = config ? "选择一个会话" : "连接你的工作区";
+  $("welcome-text").textContent = config ? "在左侧接回运行中的终端，或在服务器上创建一个新会话。" : "接回服务器上的终端，同时查看训练任务的 GPU 占用。";
+  $("welcome-action").textContent = config ? "新建终端" : "连接服务器";
+}
+function loginDialog() { $("login-error").textContent = ""; show("connection-dialog"); }
+function createDialog() {
+  if (!config) return;
+  const kinds = Object.entries(config.types || {}).filter(([,ok]) => ok).map(([id]) => [id,types[id] || id]);
+  for (const h of config.harnesses || []) if (h.id) kinds.push([h.id,h.name || h.id]);
+  $("kind").replaceChildren(...kinds.map(([id,label]) => new Option(label,id)));
+  if (config.types?.shell) $("kind").value = "shell";
+  $("cwd").value = folder || config.defaultDir;
+  $("create-error").textContent = ""; show("new-dialog");
+}
+function clearWorkspace() {
+  generation++;
+  for (const tab of [...tabs.values()]) disposeTab(tab);
+  selected = null; sessions = []; config = null; folder = ""; parent = null;
+  fileSeq++; previewSeq++; sessionsSeq++; gpuBusy = null;
+  $("folder").textContent = ""; $("server-label").textContent = "尚未连接"; $("up").disabled = true;
+  $("gpu").replaceChildren(empty("等待服务器数据。")); $("sample").textContent = "尚无采样";
+  $("files").replaceChildren(empty("连接后可浏览项目目录。")); $("preview").textContent = "";
+  renderSessions(); renderTabs(); panelState();
+}
+async function disconnect() {
+  clearWorkspace();
+  try { await invoke("disconnect"); } catch (e) { status(errorText(e)); return; }
+  status("已断开，服务器上的任务继续运行。");
+}
+$("login-form").addEventListener("submit", async e => {
+  e.preventDefault(); const seq = ++generation;
+  const address = $("address").value.trim(), token = $("token").value;
+  $("login").disabled = true; $("login-error").textContent = ""; status("正在连接…");
+  try {
+    const cfg = await invoke("connect", {address,token});
+    if (seq !== generation) return;
+    config = cfg; $("token").value = ""; $("connection-dialog").close();
+    try { localStorage.setItem("vibe-address",address); } catch {}
+    $("server-label").textContent = address; panelState(); status("已连接");
+    void loadSessions(); void loadFiles(config.defaultDir || ""); void loadGpu();
+  } catch (err) {
+    if (seq === generation) { $("login-error").textContent = errorText(err); status("连接失败"); }
+  } finally { $("login").disabled = false; }
+});
+$("connection-dialog").addEventListener("close", () => {
+  $("token").value = "";
+  if (!config && $("login").disabled) { generation++; void invoke("disconnect").catch(status); }
+});
+$("create-form").addEventListener("submit", async e => {
+  e.preventDefault(); const seq = generation;
+  $("create").disabled = true; $("create-error").textContent = "";
+  try {
+    const tab = await invoke("new_session", {kind:$("kind").value,cwd:$("cwd").value});
+    if (seq !== generation) return;
+    $("new-dialog").close(); openTab(tab); void loadSessions();
+  } catch (err) { if (seq === generation) $("create-error").textContent = errorText(err); }
+  finally { $("create").disabled = false; }
+});
+
+async function loadSessions() {
+  if (!config) return;
+  const id = ++sessionsSeq, seq = generation;
+  try {
+    const data = await read("sessions");
+    if (id !== sessionsSeq || seq !== generation) return;
+    sessions = data.sessions || [];
+    for (const t of tabs.values()) {
+      const updated = sessions.find(s => s.id === t.s.id);
+      if (updated) t.s = updated;
+      if (!updated || !updated.alive) {
+        t.s.alive = false; clearTimeout(t.retry);
+        if (!t.ready) t.note = "会话已停止";
+      }
+    }
+    renderSessions(); renderTabs();
+  } catch (e) { if (id === sessionsSeq && seq === generation) status(errorText(e)); }
+}
+function renderSessions() {
+  const list = $("sessions");
+  list.replaceChildren();
+  if (!sessions.length && config) { list.append(empty("当前没有会话。")); return; }
+  for (const s of sessions) {
+    const b = make("button","session" + (s.id === selected ? " current":""));
+    b.disabled = !s.alive; b.title = (s.cwd || "") + (s.alive ? "" : " · 已停止");
+    b.append(make("i","dot" + (s.alive ? " live":"")),make("span","session-name",liveName(s)),make("small","",(s.harnessName || types[s.type] || s.type || "") + (s.alive ? "" : " · 已停止")));
+    b.onclick = () => openTab(s); list.append(b);
+  }
+}
+function renderTabs() {
+  const list = $("tabs"); list.replaceChildren();
+  if (!tabs.size) list.append(make("span","placeholder-tab","终端工作区"));
+  for (const t of tabs.values()) {
+    const box = make("div","tab" + (selected === t.s.id ? " active":""));
+    const name = make("button","tab-title",liveName(t.s)); name.title = t.note;
+    name.onclick = () => selectTab(t);
+    const close = make("button","icon","×"); close.title = "分离会话"; close.setAttribute("aria-label","分离 " + liveName(t.s));
+    close.onclick = () => {
+      const wasActive = selected === t.s.id; disposeTab(t);
+      if (wasActive) {
+        selected = null;
+        const next = [...tabs.values()].at(-1);
+        if (next) selectTab(next); else status("已分离，服务器任务继续运行。");
+      }
+      renderSessions(); renderTabs();
+    };
+    box.append(make("i","dot"+(t.ready?" live":"")),name,close); list.append(box);
+  }
+  $("terminal-host").hidden = !tabs.size; $("welcome").hidden = !!tabs.size;
+}
+function disposeTab(t) {
+  tabs.delete(t.s.id); clearTimeout(t.retry); t.observer.disconnect();
+  const key = t.key; t.key = null; t.ready = false;
+  if (key) void invoke("detach",{key}).catch(() => {});
+  t.term.dispose(); t.surface.remove();
+}
+function selectTab(t) {
+  selected = t.s.id;
+  for (const item of tabs.values()) item.surface.hidden = item !== t;
+  renderTabs(); renderSessions();
+  requestAnimationFrame(() => {
+    if (tabs.get(selected) !== t) return;
+    t.fit.fit(); t.term.focus(); status(t.note);
+  });
+  if (t.s.cwd && t.s.cwd !== folder) void loadFiles(t.s.cwd);
+}
+function send(t, message) {
+  if (!t.ready) return;
+  const key = t.key;
+  t.queue = t.queue.then(() => {
+    if (t.key === key && t.ready) return invoke("terminal_input",{key,message});
+  }).catch(e => { if (t.key === key && selected === t.s.id) status(errorText(e)); });
+}
+function connectTab(t) {
+  if (tabs.get(t.s.id) !== t || !t.s.alive) return;
+  const key = crypto.randomUUID(), output = new Channel();
+  t.key = key; t.queue = Promise.resolve(); t.note = "正在接回终端…";
+  output.onmessage = packet => {
+    if (t.key !== key) return;
+    if (packet.type === "ready") {
+      t.ready = true; t.delay = 1000; t.note = "已连接 · " + (t.s.cwd || liveName(t.s));
+      if (selected === t.s.id) { t.fit.fit(); t.term.focus(); status(t.note); }
+      send(t,{type:"resize",cols:t.term.cols,rows:t.term.rows}); renderTabs();
+    } else if (packet.type === "bytes") {
+      const bytes = Uint8Array.from(atob(packet.data), ch => ch.charCodeAt(0));
+      t.term.write(bytes, () => { if (t.key === key) send(t,{type:"painted"}); });
+    }
+  };
+  invoke("attach",{key,sid:t.s.id,output}).catch(e => { if (t.key === key) t.note = errorText(e); }).finally(() => {
+    if (t.key !== key || tabs.get(t.s.id) !== t) return;
+    t.ready = false; t.key = null;
+    if (t.s.alive) {
+      t.note += " · 正在重连";
+      t.retry = setTimeout(() => {
+        if (tabs.get(t.s.id) !== t || !t.s.alive) return;
+        t.term.write("\x18", () => { if (tabs.get(t.s.id) === t) { t.term.reset(); connectTab(t); } });
+      },t.delay);
+      t.delay = Math.min(15000, t.delay * 2);
+    } else { t.note = "会话已停止"; }
+    if (selected === t.s.id) status(t.note);
+    renderTabs(); void loadSessions();
+  });
+}
+function openTab(s) {
+  if (tabs.has(s.id)) { selectTab(tabs.get(s.id)); return; }
+  const surface = make("div","surface");
+  $("terminal-host").hidden = false; $("terminal-host").append(surface);
+  const term = new Terminal({cursorBlink:true, scrollback:5000, fontSize:14, fontFamily:'"Cascadia Mono",Consolas,"Microsoft YaHei UI",monospace',theme:{background:"#10151c",foreground:"#d9e4eb",cursor:"#9ceac5",selectionBackground:"#365446"}});
+  const fit = new FitAddon.FitAddon(); term.loadAddon(fit); term.open(surface);
+  const t = {s,surface,term,fit,ready:false,key:null,delay:1000,note:"正在连接…",queue:Promise.resolve()};
+  t.observer = new ResizeObserver(() => { if (selected === s.id && !surface.hidden) fit.fit(); });
+  t.observer.observe(surface); tabs.set(s.id,t);
+  term.onData(data => send(t,{type:"input",data}));
+  term.onResize(({cols,rows}) => send(t,{type:"resize",cols,rows}));
+  let remainder = 0;
+  term.attachCustomWheelEventHandler(ev => {
+    if (term.modes.mouseTrackingMode !== "none" || ev.ctrlKey) return true;
+    const rect = surface.getBoundingClientRect();
+    const height = Math.max(1,rect.height / term.rows);
+    const delta = ev.deltaY * (ev.deltaMode === 1 ? 1 : ev.deltaMode === 2 ? term.rows : 1 / height);
+    if (delta * remainder < 0) remainder = 0;
+    remainder += delta; const whole = Math.trunc(remainder); remainder -= whole;
+    const lines = Math.max(-120,Math.min(120,whole));
+    const row = Math.max(1,Math.min(term.rows,Math.floor((ev.clientY-rect.top)/height)+1));
+    if (lines) send(t,{type:"scroll",lines,row});
+    ev.preventDefault(); return false;
+  });
+  selectTab(t); connectTab(t);
+}
+
+function fileSize(n) {
+  if (!Number.isFinite(n)) return "—";
+  if (n < 1024) return n + " B";
+  if (n < 1048576) return (n/1024).toFixed(1) + " KiB";
+  return (n/1048576).toFixed(1) + " MiB";
+}
+async function loadFiles(path) {
+  if (!config) return;
+  const id = ++fileSeq;
+  try {
+    const data = await read("files",path);
+    if (id !== fileSeq) return;
+    folder = data.path || ""; parent = data.parent ?? (folder ? "" : null);
+    $("folder").textContent = folder || "根目录"; $("folder").title = folder;
+    $("up").disabled = parent === null;
+    const rows = (data.entries || []).map(f => {
+      const dir = f.type === "dir", b = make("button","file-row");
+      b.append(make("span","file-type",dir?"DIR":"FILE"),make("span","file-name",f.name),make("span","file-size",dir?"›":fileSize(f.size)));
+      b.title = f.path; b.onclick = () => dir ? loadFiles(f.path) : preview(f); return b;
+    });
+    $("files").replaceChildren(...(rows.length ? rows : [empty("目录为空。")]));
+  } catch (e) { if (id === fileSeq) { $("files").replaceChildren(empty(errorText(e))); status(errorText(e)); } }
+}
+async function preview(f) {
+  const id = ++previewSeq; $("preview-title").textContent = f.name; $("preview").textContent = "读取中…"; $("preview-meta").textContent = ""; show("preview-dialog");
+  try {
+    const d = await read("preview",f.path); if (id !== previewSeq) return;
+    $("preview").textContent = d.text || ""; $("preview-meta").textContent = [d.encoding,fileSize(d.size),d.truncated?"仅显示文件开头":""].filter(Boolean).join(" · ");
+  } catch (e) { if (id === previewSeq) $("preview").textContent = errorText(e); }
+}
+function metric(card,label,value,percentage,cls) {
+  const row = make("div","pair"); row.append(make("span","",label),make("b","",value)); card.append(row);
+  if (Number.isFinite(percentage)) {
+    const bar = make("progress",cls); bar.max = 100; bar.value = Math.max(0,Math.min(100,percentage));
+    bar.setAttribute("aria-label",label); card.append(bar);
+  }
+}
+function gpuHost(h, expanded) {
+  const host = make("section","gpu-host"); host.append(make("div","host-head",h.name || h.addr || "GPU 主机"));
+  if (!h.ok) { host.append(make("p","error",h.error || "采样失败")); return host; }
+  if (!h.gpus?.length) host.append(empty("未检测到 GPU。"));
+  for (const g of h.gpus || []) {
+    const card = make("div","gpu-card"), head = make("div","gpu-title");
+    head.append(make("span","gpu-index","#"+g.index),make("strong","",g.name || "GPU"));
+    card.append(head);
+    metric(card,"利用率",Number.isFinite(g.util)?g.util+"%":"—",g.util,"");
+    metric(card,"显存",gb(g.mem_used)+" / "+gb(g.mem_total)+" GiB",g.mem_pct,"memory");
+    const info = [({idle:"空闲",busy:"运行中",held:"显存占用"})[g.state],Number.isFinite(g.temp)?g.temp+" °C":"",Number.isFinite(g.power)?Math.round(g.power)+" W":""].filter(Boolean);
+    if (info.length) card.append(make("div","gpu-extra",info.join(" · ")));
+    if (g.procs?.length) {
+      const details = make("details"), key = JSON.stringify([h.addr||h.name,g.index]);
+      details.dataset.key = key; details.open = expanded.has(key);
+      details.append(make("summary","",g.procs.length+" 个进程"));
+      for (const p of g.procs) details.append(make("div","gpu-proc",[p.user,gb(p.mem)+" GiB",p.cmd].filter(Boolean).join(" · ")));
+      card.append(details);
+    }
+    host.append(card);
+  }
+  return host;
+}
+async function loadGpu(force = false) {
+  if (!config || gpuBusy === generation) return;
+  const seq = generation; gpuBusy = seq;
+  try {
+    const data = await read("gpu","",force); if (seq !== generation) return;
+    const expanded = new Set([...$("gpu").querySelectorAll("details[open]")].map(d => d.dataset.key));
+    const hosts = (data.hosts || []).map(h => gpuHost(h,expanded));
+    $("gpu").replaceChildren(...(hosts.length?hosts:[empty("服务端尚未配置 GPU 主机。")]));
+    $("sample").textContent = "最近获取 " + new Date().toLocaleTimeString("zh-CN",{hour12:false});
+  } catch (e) { if (seq === generation) { $("gpu").replaceChildren(empty(errorText(e))); $("sample").textContent = "获取失败"; } }
+  finally { if (gpuBusy === seq) gpuBusy = null; }
+}
+for (const b of document.querySelectorAll("[data-close]")) b.onclick = () => b.closest("dialog").close();
+action("connection-button",() => config ? disconnect() : loginDialog());
+action("welcome-action",() => config ? createDialog() : loginDialog()); action("new",createDialog);
+action("session-refresh",loadSessions); action("gpu-refresh",() => loadGpu(true)); action("file-refresh",() => loadFiles(folder)); action("up",() => { if (parent !== null) void loadFiles(parent); });
+try { $("address").value = localStorage.getItem("vibe-address") || $("address").value; } catch {}
+setInterval(() => { if (config && !document.hidden) { void loadGpu(); void loadSessions(); } },10000);
+panelState();
