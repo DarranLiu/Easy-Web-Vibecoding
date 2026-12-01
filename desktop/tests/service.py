@@ -56,6 +56,13 @@ async def preview(request):
         raise web.HTTPNotFound()
     return web.json_response({"text": "epoch 17 · 完成", "encoding": "utf-8", "truncated": False, "size": 128})
 
+@routes.get("/api/system")
+async def system(request):
+    import time
+    return web.json_response({"host":"vision-node","os":"Linux","cores":32,"time":time.time(),"cpu":12.5,
+        "memory_total":137438953472,"memory_available":89764816486,"rx":12000000,"tx":6500000,
+        "disk_total":1099511627776,"disk_used":329853488332})
+
 @routes.get("/api/gpu")
 async def gpu(request):
     return web.json_response({"hosts": [
