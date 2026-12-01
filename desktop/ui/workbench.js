@@ -27,9 +27,11 @@ const workbench = (() => {
   const persist=()=>save("hosts",hosts);
   function page(name) {
     currentScreen=name;
+    $("tasks-page").hidden=name!=="tasks";$("nav-tasks").classList.toggle("active",name==="tasks");
     $("desk").hidden=name!=="desk";$("host-page").hidden=name!=="hosts";
     $("nav-hosts").classList.toggle("active",name==="hosts");$("nav-terminal").classList.toggle("active",name==="desk");
     if(name==="hosts") renderHosts();
+    else if(name==="tasks")void taskBoard.refresh();
     else requestAnimationFrame(()=>{for(const t of tabs.values())if(!t.surface.hidden)t.fit.fit();});
   }
   function listFilter(id,title,count,where,symbol) {
@@ -110,10 +112,10 @@ const workbench = (() => {
   }
   function sessionPicker(){show("session-dialog");if(config)void loadSessions();
     if(!config)$("sessions").replaceChildren(button("连接 Easy 工作区",()=>{$("session-dialog").close();loginDialog();},"session"));}
-  function connected(addressValue){
+  function connected(addressValue,pick=true){
     if(waitingProfile?.url===addressValue)stamp(waitingProfile);
     waitingProfile=null;$("server-label").dataset.address=addressValue;page("desk");
-    context(tabs.get(selected),true);renderTabs();sessionPicker();
+    context(tabs.get(selected),true);renderTabs();if(pick)sessionPicker();
   }
   wire("add-host",()=>hostForm());wire("edit-host",()=>hostForm(byId(activeHost)));
   $("host-filter").oninput=renderHosts;$("filter-protocol").onchange=renderHosts;
@@ -298,5 +300,5 @@ const workbench = (() => {
     void invoke("window_action",{op:e.detail===2?"max":"drag"}).catch(status);}};
   for(const node of document.querySelectorAll("[data-symbol]"))node.replaceWith(icon(node.dataset.symbol));
   docks();metricPage(metricTab);page("hosts");fileButtons();
-  return {page,connected,context,sessionPicker,nativeTab,sshProfiles:()=>hosts.filter(h=>h.kind==="ssh"),icon,fontSize,refresh,recordFolder,fileFailure,fileButtons};
+  return {easyProfiles:()=>hosts.filter(h=>h.kind==="easy"),page,connected,context,sessionPicker,nativeTab,sshProfiles:()=>hosts.filter(h=>h.kind==="ssh"),icon,fontSize,refresh,recordFolder,fileFailure,fileButtons};
 })();

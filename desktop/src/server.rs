@@ -206,10 +206,21 @@ impl Server {
         response(self.client.post(self.url("api/sessions")?).json(&json!({"type":kind,"cwd":cwd,"mode":"new"}))).await
     }
 
-    pub fn websocket(&self, sid: &str) -> Result<Request> {
+    fn validate_sid(sid: &str) -> Result<()> {
         if sid.is_empty() || sid.len() > 128 || !sid.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
             return Err("无效的会话 ID".into());
         }
+        Ok(())
+    }
+
+    pub async fn restore(&self, sid: &str, expected: &str) -> Result<Value> {
+        Self::validate_sid(sid)?;
+        let route = format!("api/sessions/{sid}/restore");
+        response(self.client.post(self.url(&route)?).json(&json!({"expected":expected}))).await
+    }
+
+    pub fn websocket(&self, sid: &str) -> Result<Request> {
+        Self::validate_sid(sid)?;
         let mut url = self.url(&format!("ws/term/{sid}"))?;
         let cookie = self.jar.cookies(&url);
         let scheme = if url.scheme() == "https" { "wss" } else { "ws" };

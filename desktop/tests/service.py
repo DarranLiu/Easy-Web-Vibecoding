@@ -14,6 +14,14 @@ ROOT = "/projects/vision"
 SOURCE = ROOT + "/日志 #1.txt"
 SESSIONS = [{"id": "shell-a", "type": "shell", "title": "训练终端", "cwd": ROOT, "alive": True}]
 
+SECOND = "queue-peer" in sys.argv[2:]
+if SECOND:
+    SESSIONS[0]["title"] = "第二节点终端"
+    SESSIONS[0]["activity"] = {"phase":"needs_attention"}
+    SESSIONS.append({"id":"resume-c","title":"恢复实验","type":"codex","cwd":ROOT,"alive":False,
+                     "continuity":{"state":"available","eligible":True,"expected":"fixture-signature"}})
+
+
 @web.middleware
 async def authorize(request, handler):
     if request.path != "/api/login" and request.cookies.get("cc_web_token") != COOKIE:
@@ -40,6 +48,15 @@ async def config(request):
 @routes.get("/api/sessions")
 async def sessions(request):
     return web.json_response({"sessions": SESSIONS})
+
+@routes.post("/api/sessions/{sid}/restore")
+async def restore(request):
+    item = next((s for s in SESSIONS if s["id"] == request.match_info["sid"]), None)
+    if not item or not item.get("continuity", {}).get("eligible") or (await request.json()) != {"expected":"fixture-signature"}:
+        raise web.HTTPConflict()
+    item["continuity"] = {"state":"queued","eligible":False,"message":"等待恢复"}
+    return web.json_response(item["continuity"], status=202)
+
 
 @routes.post("/api/sessions")
 async def create(request):
@@ -90,6 +107,8 @@ async def terminal(request):
     greeting = ("\x1b[38;5;114mEasy Vibe Desktop\x1b[0m\r\n"
                 "Connected to training workspace\r\n"
                 "研究任务已就绪\r\n\r\nresearch@node:~/vision$ ").encode()
+    if SECOND:
+        greeting = greeting.replace(b"training workspace",b"queue peer workspace")
     split = greeting.index("研".encode()) + 1
     await socket.send_bytes(greeting[:split])
     await socket.send_bytes(greeting[split:])

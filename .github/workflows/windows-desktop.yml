@@ -68,6 +68,7 @@ jobs:
           path: |
             desktop/preview.png
             desktop/hosts-preview.png
+            desktop/tasks-preview.png
           if-no-files-found: error
 
   linux-install:

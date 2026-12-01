@@ -53,7 +53,7 @@ async function disconnect() {
   status("已断开，服务器上的任务继续运行。");
 }
 $("login-form").addEventListener("submit", async e => {
-  e.preventDefault(); if (config) clearWorkspace();
+  e.preventDefault();
   const seq = ++generation;
   let address = $("address").value.trim();
   const token = $("token").value;
@@ -64,6 +64,7 @@ $("login-form").addEventListener("submit", async e => {
     if (!await desktopDeploy.beforeLogin(address,seq)) return;
     const cfg = await invoke("connect", {address,token});
     if (seq !== generation) return;
+    if (config) clearWorkspace();
     config = cfg; $("token").value = ""; $("connection-dialog").close();
     try { localStorage.setItem("vibe-address",address); } catch {}
     $("server-label").textContent = address; panelState(); status("已连接");

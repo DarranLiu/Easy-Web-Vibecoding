@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod server;
+mod tasks;
 mod update;
 mod native;
 mod files;
@@ -21,6 +22,8 @@ use tokio_tungstenite::{connect_async, tungstenite::Message};
 struct Workspace {
     generation: u64,
     server: Option<Arc<Server>>,
+    address: Option<String>,
+    hosts: HashMap<String, tasks::Host>,
     links: HashMap<String, Link>,
 }
 
@@ -54,14 +57,17 @@ async fn connect(address: String, token: String, state: Desktop<'_>) -> Result<V
     let generation = {
         let mut w = state.lock().unwrap();
         w.generation += 1;
-        w.links.retain(|_, link| link.native);
-        w.server = None;
         w.generation
     };
+    let address = server::normalize_address(address)?;
     let (server, config) = Server::login(&address, &token).await?;
     let mut w = state.lock().unwrap();
     if w.generation != generation { return Err("连接请求已取消".into()); }
-    w.server = Some(Arc::new(server));
+    let server = Arc::new(server);
+    w.links.retain(|_, link| link.native);
+    w.hosts.insert(address.clone(), tasks::Host::new(server.clone(), config.clone()));
+    w.address = Some(address);
+    w.server = Some(server);
     Ok(config)
 }
 
@@ -71,6 +77,7 @@ fn disconnect(state: Desktop<'_>) {
     w.generation += 1;
     w.links.retain(|_, link| link.native);
     w.server = None;
+    if let Some(address) = w.address.take() { w.hosts.remove(&address); }
 }
 
 #[tauri::command]
@@ -175,7 +182,7 @@ fn main() {
     tauri::Builder::default()
         .manage(Mutex::new(Workspace::default()))
         .manage(update::Updates::default())
-        .invoke_handler(tauri::generate_handler![connect, disconnect, read_resource, new_session, attach, terminal_input, detach, native_attach, files::browse, files::change_file, files::transfer, metrics::sample, window_action, server::normalize_address, server::probe_service, update::updater_ready, update::check_update, update::download_update, update::install_update])
+        .invoke_handler(tauri::generate_handler![connect, disconnect, tasks::task_hosts, tasks::task_watch, tasks::task_snapshot, tasks::task_activate, tasks::task_restore, tasks::task_forget, read_resource, new_session, attach, terminal_input, detach, native_attach, files::browse, files::change_file, files::transfer, metrics::sample, window_action, server::normalize_address, server::probe_service, update::updater_ready, update::check_update, update::download_update, update::install_update])
         .run(tauri::generate_context!())
         .expect("start Easy Vibe Desktop");
 }

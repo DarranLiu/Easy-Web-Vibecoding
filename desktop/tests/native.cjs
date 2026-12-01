@@ -41,7 +41,7 @@ async function run() {
   const sshServer=spawn("python",["-u",path.join(__dirname,"ssh_fixture.py"),profile],{stdio:["ignore","pipe","inherit"],windowsHide:true});
   const sshReady=Promise.race([once(createInterface({input:sshServer.stdout}),"line"),once(sshServer,"exit").then(()=>[])]);
 
-  let app, cdp;
+  let app, cdp, peer;
   try {
     const lines=createInterface({input:service.stdout});
     const [serviceInfo]=await Promise.race([once(lines,"line"),once(service,"exit").then(()=>{throw Error("Fixture exited early");})]);
@@ -138,6 +138,32 @@ async function run() {
     await wait("gpuBusy===null && document.querySelector('#gpu details[data-key]').open","GPU refresh preserves expanded processes");
     const png=await cdp.call("Page.captureScreenshot",{format:"png"});
     await fs.writeFile(path.resolve(__dirname,"../preview.png"),Buffer.from(png.data,"base64"));
+    // Two authenticated servers deliberately reuse shell-a. The selected host owns all actions.
+    peer=spawn("python",["-u",path.join(__dirname,"service.py"),profile,"queue-peer"],{stdio:["ignore","pipe","inherit"],windowsHide:true});
+    const [peerInfo]=await Promise.race([once(createInterface({input:peer.stdout}),"line"),once(peer,"exit").then(()=>{throw Error("Queue peer exited early");})]);
+    const peerData=JSON.parse(peerInfo),peerAddress="http://127.0.0.1:"+peerData.port;
+    await click("nav-tasks");await click("task-add");await fill("task-address",peerAddress);await fill("task-token",peerData.token);await click("task-submit");
+    const row=(host,id)=>"[...document.querySelectorAll('.task-row')].find(r=>r.dataset.host==="+JSON.stringify(host)+" && r.dataset.sid==="+JSON.stringify(id)+")";
+    const firstAddress=await js("document.getElementById('server-label').dataset.address");
+    const peerShell=row(peerAddress,"shell-a"),recovery=row(peerAddress,"resume-c"),original=row(firstAddress,"shell-a");
+    await wait("document.querySelectorAll('.task-row[data-sid=shell-a]').length===2","same session ID isolated by host");
+    await fill("task-filter","attention");await js("document.getElementById('task-filter').dispatchEvent(new Event('change'))");
+    await wait("document.querySelectorAll('.task-row').length===1 && "+peerShell,"attention filter");
+    await fill("task-filter","");await js("document.getElementById('task-filter').dispatchEvent(new Event('change'))");
+    await js(recovery+".querySelector('button').click()");
+    await wait(recovery+"?.textContent.includes('已排队')","recovery submitted only to eligible peer");
+    const queueImage=await cdp.call("Page.captureScreenshot",{format:"png"});
+    await fs.writeFile(path.resolve(__dirname,"../tasks-preview.png"),Buffer.from(queueImage.data,"base64"));
+    await js(peerShell+".querySelector('button').click()");
+    await wait(terminalText+".includes('queue peer workspace')","attach to second host with duplicate ID");
+    await click("nav-tasks");await wait(original+"?.querySelector('button')!=null","original task remains available");
+    await js(original+".querySelector('button').click()");await wait(terminalText+".includes('training workspace')","return to original host");
+    await click("nav-tasks");
+    peer.kill();await once(peer,"exit");peer=null;
+    await click("task-refresh");await wait("document.querySelector('.task-group>.error') && "+peerShell+"?.querySelector('button')?.disabled","offline peer is stale and cannot accept actions");
+    await js(peerShell+".closest('section').querySelector('header button').click()");
+    await wait("document.querySelectorAll('.task-group').length===1","disconnect background peer");
+    await click("nav-terminal");
     await click("connection-button");
     await wait("tabs.size===0 && document.getElementById('new').disabled && !document.querySelector('.gpu-card')","disconnect clears remote data");
     assert.equal(await js("Object.values(localStorage).some(value=>value.includes("+JSON.stringify(token)+"))"),false);
@@ -155,7 +181,7 @@ async function run() {
     assert.equal((await js(nativeText)).includes(generated),false);
     console.log("Passed native login, terminal bytes/input/resize, session creation/detach, file preview, GPU refresh and disconnect.");
   } finally {
-    cdp?.close(); if(app) app.kill(); service.kill(); sshServer.kill();
+    cdp?.close(); if(app) app.kill(); service.kill(); sshServer.kill();peer?.kill();
     await fs.rm(profile,{force:true,recursive:true,maxRetries:5,retryDelay:200}).catch(()=>{});
   }
 }
