@@ -4,6 +4,7 @@ import secrets
 import socket
 from ipaddress import ip_address
 from aiohttp import ClientSession, DummyCookieJar, WSMsgType, web
+from yarl import URL
 
 COOKIE = secrets.token_hex(24)
 TOKEN = secrets.token_urlsafe(24)
@@ -102,9 +103,7 @@ async def sizes(request):
 
 async def reverse_proxy(request):
     """Strip a deployment prefix and forward HTTP and WebSocket traffic."""
-    upstream = request.app["origin"] + "/" + request.match_info["tail"]
-    if request.query_string:
-        upstream += "?" + request.query_string
+    upstream = URL(request.app["origin"] + request.raw_path.removeprefix("/forward/easy"), encoded=True)
     headers = {k: request.headers[k] for k in ("Cookie", "Content-Type") if k in request.headers}
     client = request.app["client"]
     if request.headers.get("Upgrade", "").lower() == "websocket":
