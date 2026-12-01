@@ -57,6 +57,15 @@ fn server_url(address: &str) -> Result<Url> {
 #[derive(serde::Serialize)]
 pub struct Probe { state: &'static str, detail: String }
 
+async fn probe_json(mut response: reqwest::Response) -> Result<Value> {
+    let mut payload=Vec::new();
+    while let Some(chunk)=response.chunk().await.map_err(|e|e.without_url().to_string())? {
+        if payload.len()+chunk.len()>768*1024 {return Ok(Value::Null);}
+        payload.extend_from_slice(&chunk);
+    }
+    Ok(serde_json::from_slice(&payload).unwrap_or(Value::Null))
+}
+
 #[tauri::command]
 pub async fn probe_service(address: String) -> Result<Probe> {
     use std::error::Error;
@@ -79,17 +88,29 @@ pub async fn probe_service(address: String) -> Result<Probe> {
     };
     let status=response.status().as_u16();
     match status {
-        401 => result("auth","服务入口需要认证。"),
+        401 => {
+            if response.headers().contains_key(reqwest::header::WWW_AUTHENTICATE) {
+                return result("blocked","入口要求网关认证，请核对代理和访问策略。");
+            }
+            if probe_json(response).await?["detail"]=="bad or missing token" {
+                return result("auth","已检测到 Easy 服务，请输入其访问令牌。");
+            }
+            let schema_url=base.join("openapi.json").map_err(|e|e.to_string())?;
+            if let Ok(reply)=client.get(schema_url).send().await {
+                if reply.status().is_success() {
+                    let schema=probe_json(reply).await?;
+                    if schema["info"]["title"]=="Web CC Terminal" && ["/api/login","/api/config","/api/sessions","/api/gpu"]
+                        .iter().all(|path| schema["paths"][*path].is_object()) {
+                        return result("auth","已检测到 Easy 服务，请输入其访问令牌。");
+                    }
+                }
+            }
+            result("blocked","此入口返回了身份认证要求，但尚未识别出 Easy 服务。请核对转发路径。")
+        }
         403 | 407 => result("blocked","网关拒绝访问，请先检查代理或访问策略。"),
         404 | 502 | 503 | 504 => result("check_host","入口没有返回 Easy 服务，请在对应的 SSH 主机上确认安装状态。"),
         200 => {
-            let mut response=response;
-            let mut payload=Vec::new();
-            while let Some(chunk)=response.chunk().await.map_err(|e|e.without_url().to_string())? {
-                if payload.len()+chunk.len()>512*1024 {return result("blocked","入口返回的内容不是 Easy 服务配置。");}
-                payload.extend_from_slice(&chunk);
-            }
-            let cfg=serde_json::from_slice::<Value>(&payload).unwrap_or(Value::Null);
+            let cfg=probe_json(response).await?;
             if cfg["types"].is_object() && cfg["defaultDir"].is_string() {result("present","Easy 服务已就绪。")}
             else {result("blocked","此地址返回了其他服务，请核对端口或反向代理路径。")}
         }

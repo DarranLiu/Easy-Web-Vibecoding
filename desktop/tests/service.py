@@ -17,7 +17,7 @@ SESSIONS = [{"id": "shell-a", "type": "shell", "title": "训练终端", "cwd": R
 @web.middleware
 async def authorize(request, handler):
     if request.path != "/api/login" and request.cookies.get("cc_web_token") != COOKIE:
-        return web.json_response({"detail": "bad token"}, status=401)
+        return web.json_response({"detail": "bad or missing token"}, status=401)
     return await handler(request)
 
 routes = web.RouteTableDef()
@@ -108,6 +108,8 @@ async def sizes(request):
 
 async def reverse_proxy(request):
     """Strip a deployment prefix and forward HTTP and WebSocket traffic."""
+    if request.raw_path.startswith("/protected/"):
+        return web.Response(status=401, headers={"WWW-Authenticate": 'Basic realm="test gateway"'})
     bootstrap = request.raw_path.startswith("/setup/easy/")
     if bootstrap and not (Path(sys.argv[1]) / "new-service-token").is_file():
         return web.Response(status=503)
@@ -157,6 +159,7 @@ async def main():
         proxy["client"] = client
         proxy.router.add_route("*", "/forward/easy/{tail:.*}", reverse_proxy)
         proxy.router.add_route("*", "/setup/easy/{tail:.*}", reverse_proxy)
+        proxy.router.add_route("*", "/protected/easy/{tail:.*}", reverse_proxy)
         gateway = web.AppRunner(proxy)
         await gateway.setup()
         await web.TCPSite(gateway, lan, 0).start()

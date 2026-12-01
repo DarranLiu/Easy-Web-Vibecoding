@@ -66,6 +66,8 @@ async function run() {
     const wait=(expr,label)=>until(()=>js(expr),label);
     await wait("document.getElementById('welcome-action') && typeof config !== 'undefined'","workspace loaded");
     await wait("typeof workbench!=='undefined' && !document.getElementById('host-page').hidden && document.querySelectorAll('.host-row').length===2","host library");
+    const protectedAddress=address.replace("/forward/","/protected/");
+    assert.equal(await js("invoke('probe_service',{address:"+JSON.stringify(protectedAddress)+"}).then(r=>r.state)"),"blocked");
     await click("nav-settings"); await wait("document.querySelector('.version-line')?.textContent.includes(document.documentElement.dataset.clientVersion) && !!document.documentElement.dataset.clientVersion","updater settings initialized");
     await js("document.querySelector('#tools-dialog [data-close]').click()");
     await click("add-host"); await fill("asset-name","Integration node"); await fill("asset-host","node.example");
