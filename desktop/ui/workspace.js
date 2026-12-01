@@ -53,7 +53,8 @@ async function disconnect() {
   status("已断开，服务器上的任务继续运行。");
 }
 $("login-form").addEventListener("submit", async e => {
-  e.preventDefault(); const seq = ++generation;
+  e.preventDefault(); if (config) clearWorkspace();
+  const seq = ++generation;
   const address = $("address").value.trim(), token = $("token").value;
   $("login").disabled = true; $("login-error").textContent = ""; status("正在连接…");
   try {

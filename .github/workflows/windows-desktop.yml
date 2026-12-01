@@ -40,7 +40,7 @@ jobs:
         with:
           node-version: '22'
       - name: Prepare loopback protocol fixture
-        run: python -m pip install aiohttp==3.13.3
+        run: python -m pip install aiohttp==3.13.3 "asyncssh>=2.20,<3"
       - name: Exercise the packaged app through WebView2
         run: node tests/native.cjs
       - name: Package portable client

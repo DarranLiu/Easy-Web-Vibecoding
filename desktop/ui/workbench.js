@@ -39,7 +39,7 @@ const workbench = (() => {
   function hostForm(h) {
     editing=h?.id || null;$("host-form").reset();$("asset-error").textContent="";
     $("host-form-title").textContent=h?"编辑主机":"新建主机";
-    for(const [id,v] of Object.entries({name:h?.name,kind:h?.kind || "ssh",host:h?.host,user:h?.user,port:h?.port || 22,identity:h?.identity,url:h?.url,group:h?.group,tags:h?.tags?.join(", ")}))
+    for(const [id,v] of Object.entries({name:h?.name,kind:h?.kind || "ssh",host:h?.host,user:h?.user,port:h?.port || 22,identity:h?.identity,trust:h?.known_hosts,url:h?.url,group:h?.group,tags:h?.tags?.join(", ")}))
       $("asset-"+id).value=v ?? "";
     typeFields();show("host-dialog");$("asset-name").focus();
   }
@@ -55,7 +55,7 @@ const workbench = (() => {
       tags:[...new Set(val("tags").split(/[,，]/).map(t=>t.trim()).filter(Boolean))],favorite:prior?.favorite,last:prior?.last};
     try {
       if(!h.name)throw Error("请填写显示名称");
-      if(kind==="ssh") {Object.assign(h,{host:val("host"),port:Number(val("port")),user:val("user"),identity:val("identity")});
+      if(kind==="ssh") {Object.assign(h,{host:val("host"),port:Number(val("port")),user:val("user"),identity:val("identity"),known_hosts:val("trust")});
         if(!/^[a-z0-9_.:[\]-]+$/i.test(h.host) || h.host.startsWith("-") || !/^[a-z0-9_.-]*$/i.test(h.user) || h.user.startsWith("-")) throw Error("请检查主机地址与用户名");}
       if(kind==="easy"){const u=new URL(val("url"));if(!["http:","https:"].includes(u.protocol)||u.password||u.username||u.search||u.hash)throw Error("请填写服务地址，登录凭据在连接时输入");h.url=u.href.replace(/\/$/,"");}
       hosts=prior?hosts.map(p=>p.id===h.id?h:p):[...hosts,h];persist();activeHost=h.id;filter="all";
@@ -98,7 +98,7 @@ const workbench = (() => {
   }
   function stamp(h){const saved=byId(h.id);if(saved){saved.last=Date.now();persist();}}
   function nativeTab(h,sftp=false){
-    const target={kind:h.kind,host:h.host || "",user:h.user || "",port:h.port || 22,identity:h.identity || ""};
+    const target={kind:h.kind,host:h.host || "",user:h.user || "",port:h.port || 22,identity:h.identity || "",known_hosts:h.known_hosts || ""};
     openTab({id:"native-"+crypto.randomUUID(),title:(sftp?"SFTP · ":"")+h.name,native:target,profile:{...h},sftp,alive:true,type:h.kind});
   }
   function connectHost(h,sftp=false){
@@ -113,8 +113,7 @@ const workbench = (() => {
   function connected(addressValue){
     if(waitingProfile?.url===addressValue)stamp(waitingProfile);
     waitingProfile=null;$("server-label").dataset.address=addressValue;page("desk");
-    if(targetNow())selected=null;
-    context(null,true);renderTabs();sessionPicker();
+    context(tabs.get(selected),true);renderTabs();sessionPicker();
   }
   wire("add-host",()=>hostForm());wire("edit-host",()=>hostForm(byId(activeHost)));
   $("host-filter").oninput=renderHosts;$("filter-protocol").onchange=renderHosts;

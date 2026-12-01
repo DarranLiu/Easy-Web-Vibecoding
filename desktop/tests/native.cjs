@@ -38,6 +38,9 @@ async function devtools(url) {
 async function run() {
   const profile=await fs.mkdtemp(path.join(os.tmpdir(),"easy-vibe-webview-"));
   const service=spawn("python",["-u",path.join(__dirname,"service.py")],{stdio:["ignore","pipe","inherit"],windowsHide:true});
+  const sshServer=spawn("python",["-u",path.join(__dirname,"ssh_fixture.py"),profile],{stdio:["ignore","pipe","inherit"],windowsHide:true});
+  const sshReady=Promise.race([once(createInterface({input:sshServer.stdout}),"line"),once(sshServer,"exit").then(()=>[])]);
+
   let app, cdp;
   try {
     const lines=createInterface({input:service.stdout});
@@ -79,6 +82,22 @@ async function run() {
     const hostShot=await cdp.call("Page.captureScreenshot",{format:"png"});
     await fs.writeFile(path.resolve(__dirname,"../hosts-preview.png"),Buffer.from(hostShot.data,"base64"));
     await js("document.querySelector('.tab.active .icon').click()");
+    const sshLine=(await sshReady)[0];assert.ok(sshLine,"SSH fixture started");const ssh=JSON.parse(sshLine);
+    await click("add-host");await fill("asset-name","SSH integration");await fill("asset-host","127.0.0.1");
+    await fill("asset-user","tester");await fill("asset-port",String(ssh.port));await fill("asset-identity",ssh.identity);await fill("asset-trust",ssh.trust);
+    await js("document.getElementById('host-form').requestSubmit()");
+    await js("document.querySelector('.host-row.selected').dispatchEvent(new MouseEvent('dblclick'))");
+    await wait(nativeText+".includes('OpenSSH integration ready')","Windows OpenSSH authenticated terminal");
+    await wait("entries.some(e=>e.name==='ssh-note.txt')","real SFTP directory");
+    await js("[...document.querySelectorAll('.file-row')].find(b=>b.textContent.includes('ssh-note.txt')).dispatchEvent(new MouseEvent('dblclick'))");
+    await wait("document.getElementById('preview').textContent==='SFTP round trip'","real SFTP file content");
+    await js("document.querySelector('#preview-dialog [data-close]').click()");
+    await click("file-touch");await fill("name-input","new-remote.txt");await js("document.getElementById('name-form').requestSubmit()");
+    await wait("entries.some(e=>e.name==='new-remote.txt')","SFTP create");
+    await js("[...document.querySelectorAll('.file-row')].find(b=>b.textContent.includes('new-remote.txt')).click()");
+    await click("file-rename");await fill("name-input","renamed.txt");await js("document.getElementById('name-form').requestSubmit()");
+    await wait("entries.some(e=>e.name==='renamed.txt')","SFTP rename");
+    await js("document.querySelector('.tab.active .icon').click()");
     await click("welcome-action");
     await fill("address","http://127.0.0.1:"+port); await fill("token","invalid"); await click("login");
     await wait("document.getElementById('login-error').textContent.includes('401')","reject invalid token");
@@ -119,7 +138,7 @@ async function run() {
     assert.equal(await js("Object.values(localStorage).includes('fixture-token')"),false);
     console.log("Passed native login, terminal bytes/input/resize, session creation/detach, file preview, GPU refresh and disconnect.");
   } finally {
-    cdp?.close(); if(app) app.kill(); service.kill();
+    cdp?.close(); if(app) app.kill(); service.kill(); sshServer.kill();
     await fs.rm(profile,{force:true,recursive:true,maxRetries:5,retryDelay:200}).catch(()=>{});
   }
 }
