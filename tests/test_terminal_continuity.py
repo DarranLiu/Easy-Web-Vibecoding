@@ -217,7 +217,9 @@ class ContinuityTests(unittest.TestCase):
         for item in bundle.rglob("*"):
             if not item.is_symlink():
                 item.chmod(0o755 if item.is_dir() or item == binary else 0o644)
-        proc = subprocess.Popen([str(binary), "30"])
+        # Multicall coreutils selects its command from argv[0]. Execute the
+        # bundled copy while asking it to run sleep on both coreutils variants.
+        proc = subprocess.Popen(["sleep", "30"], executable=str(binary))
         try:
             record = {**sessions.process(proc.pid), "agent": "codex", "boot": "new-boot"}
             value = artifacts.capture(record)
