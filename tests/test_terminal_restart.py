@@ -705,7 +705,20 @@ class RestartOfflineTests(unittest.TestCase):
         tab = self.launch("opencode")
         other = self.launch("opencode", "other")
         before, untouched = sessions.load("fixture"), sessions.load("other")
-        result = restart.restart("fixture", tab, self.body(tab))
+        real_foreground = restart._foreground
+        transition_observed = False
+
+        def foreground(pane):
+            nonlocal transition_observed
+            latest = sessions.load("fixture")
+            if not transition_observed and latest.get("run") != before["run"] and sessions.same_process(latest):
+                transition_observed = True
+                raise restart.RestartError("launcher still in foreground")
+            return real_foreground(pane)
+
+        with patch.object(restart, "_foreground", side_effect=foreground):
+            result = restart.restart("fixture", tab, self.body(tab))
+        self.assertTrue(transition_observed)
         self.assertTrue(result["resumed"])
         self.assertEqual(sessions.load("fixture")["session_id"], before["session_id"])
         self.assertNotIn("--continue", sessions.load("fixture")["args"])

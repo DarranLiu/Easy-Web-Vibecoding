@@ -4,6 +4,7 @@ on:
   push:
     paths-ignore:
       - 'desktop/**'
+      - '.github/desktop-preview.json'
       - '.github/workflows/windows-desktop.yml'
       - '.github/workflows/publish-desktop-preview-*.yml'
   pull_request:

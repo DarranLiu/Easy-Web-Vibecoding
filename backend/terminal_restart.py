@@ -579,7 +579,15 @@ def _restart_locked(sid, tab, body):
             latest = sessions.load(sid)
             if latest.get("run") == record["run"] or not sessions.same_process(latest):
                 return False
-            foreground = _foreground(_pane(sid))
+            current_pane = _pane(sid)
+            if current_pane["id"] != pane["id"] or current_pane["pid"] != pane["pid"]:
+                return False
+            try:
+                foreground = _foreground(current_pane)
+            except RestartError:
+                # A launcher can still own the foreground while the new agent starts.
+                # This phase only observes the pane; the launch command was sent once.
+                return False
             if not foreground or foreground["pid"] != latest.get("pid"):
                 return False
             if agent == "codex":

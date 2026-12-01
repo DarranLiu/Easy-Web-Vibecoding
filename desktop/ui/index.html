@@ -47,7 +47,7 @@
     <div class="dialog-head"><h2>连接服务器</h2><button type="button" class="icon" data-close aria-label="关闭">×</button></div>
     <label for="address">Easy Web Vibecoding 服务地址</label><input id="address" type="text" inputmode="url" value="http://127.0.0.1:18000" placeholder="https://server.example" required spellcheck="false">
     <label for="token">访问令牌</label><input id="token" type="password" autocomplete="off" placeholder="服务端关闭认证时可留空">
-    <p class="hint">可填局域网地址（如 192.168.1.20:8000），也可填内网穿透域名及路径（如 https://vibe.example/easy）。HTTP 连接会以明文传送令牌，请用于可信网络。</p><button type="button" id="service-check">检测 Easy 服务</button><button type="button" id="service-ssh">在源站 SSH 上核查</button><p id="login-error" class="error" role="alert"></p>
+    <p class="hint">可填局域网地址（如 lab-node.local:8000），也可填内网穿透域名及路径（如 https://vibe.example/easy）。HTTP 连接会以明文传送令牌，请用于可信网络。</p><button type="button" id="service-check">检测 Easy 服务</button><button type="button" id="service-ssh">在源站 SSH 上核查</button><p id="login-error" class="error" role="alert"></p>
     <button id="login" class="primary">连接工作区</button>
   </form></dialog>
   <dialog id="new-dialog"><form id="create-form">

@@ -6,7 +6,7 @@
 
 - **本机 PowerShell**：在主机库双击本机即可打开。文件区从 Windows 用户目录开始，监控显示本机 CPU、内存、网络和系统盘。
 - **SSH**：选择「新建主机」，填写主机地址、用户名、端口和可选的私钥路径。交互终端使用 Windows OpenSSH，首次连接时请核对主机指纹。图形文件区使用 SFTP，后台文件和监控连接需要已经信任该主机，且通过密钥或 ssh-agent 免交互登录。在主机详情也可单独打开交互式 SFTP。SSH 系统指标需要远端 Linux 和 Python 3，NVIDIA GPU 读数还需要 nvidia-smi。
-- **Easy 工作区**：连接运行 Easy Web Vibecoding 的 Linux 服务，填写局域网 IP 或内网穿透地址及服务端令牌。例如 `192.168.1.20:8000` 或 `https://vibe.example/easy`。私网 IP 默认 HTTP，公网域名默认 HTTPS，也可显式填写协议。HTTP 明文连接适用于可信网络。服务端需监听可达的网卡，穿透服务需同时转发 HTTP 与 WebSocket 并保留路径前缀。使用 SSH 隧道时可先执行 `ssh -N -L 18000:127.0.0.1:8000 用户名@服务器`，再连接 `http://127.0.0.1:18000`。从会话选择器接回 tmux 或新建服务器支持的 Agent。关闭 Easy 标签后任务继续运行。关闭本机或直接 SSH 标签会结束该终端连接。
+- **Easy 工作区**：连接运行 Easy Web Vibecoding 的 Linux 服务，填写局域网 IP 或内网穿透地址及服务端令牌。例如 `lab-node.local:8000` 或 `https://vibe.example/easy`。私网 IP 默认 HTTP，公网域名默认 HTTPS，也可显式填写协议。HTTP 明文连接适用于可信网络。服务端需监听可达的网卡，穿透服务需同时转发 HTTP 与 WebSocket 并保留路径前缀。使用 SSH 隧道时可先执行 `ssh -N -L 18000:127.0.0.1:8000 用户名@服务器`，再连接 `http://127.0.0.1:18000`。从会话选择器接回 tmux 或新建服务器支持的 Agent。关闭 Easy 标签后任务继续运行。关闭本机或直接 SSH 标签会结束该终端连接。
 
 ## 使用工作台
 
