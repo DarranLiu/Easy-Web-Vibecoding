@@ -1,0 +1,52 @@
+name: Windows desktop
+on:
+  push:
+    branches: [desktop/windows-rust, main]
+    paths: ['desktop/**', 'frontend/vendor/**', '.github/workflows/windows-desktop.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache Rust build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            desktop/target
+          key: desktop-msvc-v1-${{ hashFiles('desktop/Cargo.toml', 'desktop/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            desktop-msvc-v1-${{ hashFiles('desktop/Cargo.toml', 'desktop/Cargo.lock') }}-
+            desktop-msvc-v1-
+      - name: Build the client
+        run: cargo build --release
+      - name: Test the client
+        run: cargo test --release
+      - name: Check desktop interactions
+        run: node --test tests/*.test.cjs
+      - name: Smoke-test the Windows window
+        run: ./tests/window.ps1
+      - name: Package portable client
+        run: |
+          New-Item -ItemType Directory dist
+          Copy-Item target/release/easy-vibe-desktop.exe, README.md, ../LICENSE, ../frontend/vendor/XTERM-LICENSE.txt dist/
+          Get-FileHash dist/easy-vibe-desktop.exe | ForEach-Object { "$($_.Hash.ToLower())  easy-vibe-desktop.exe" } | Set-Content -Encoding ascii dist/SHA256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Easy-Vibe-Desktop-Windows-x64
+          path: desktop/dist/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-cargo-lock
+          path: desktop/Cargo.lock
