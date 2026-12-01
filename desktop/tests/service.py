@@ -1,9 +1,12 @@
 """A loopback-only Easy Web Vibecoding protocol fixture for the native Windows test."""
 import asyncio
 import secrets
-from aiohttp import web
+import socket
+from ipaddress import ip_address
+from aiohttp import ClientSession, DummyCookieJar, WSMsgType, web
 
 COOKIE = secrets.token_hex(24)
+TOKEN = secrets.token_urlsafe(24)
 ROOT = "/projects/vision"
 SOURCE = ROOT + "/日志 #1.txt"
 SESSIONS = [{"id": "shell-a", "type": "shell", "title": "训练终端", "cwd": ROOT, "alive": True}]
@@ -18,7 +21,7 @@ routes = web.RouteTableDef()
 
 @routes.post("/api/login")
 async def login(request):
-    if (await request.json()).get("token") != "fixture-token":
+    if (await request.json()).get("token") != TOKEN:
         return web.json_response({"detail": "bad token"}, status=401)
     res = web.json_response({"ok": True, "auth": True})
     res.set_cookie("cc_web_token", COOKIE, httponly=True, samesite="Strict")
@@ -97,6 +100,36 @@ async def terminal(request):
 async def sizes(request):
     return web.json_response(request.app["sizes"])
 
+async def reverse_proxy(request):
+    """Strip a deployment prefix and forward HTTP and WebSocket traffic."""
+    upstream = request.app["origin"] + "/" + request.match_info["tail"]
+    if request.query_string:
+        upstream += "?" + request.query_string
+    headers = {k: request.headers[k] for k in ("Cookie", "Content-Type") if k in request.headers}
+    client = request.app["client"]
+    if request.headers.get("Upgrade", "").lower() == "websocket":
+        async with client.ws_connect(upstream, headers=headers) as remote:
+            local = web.WebSocketResponse()
+            await local.prepare(request)
+            async def forward(src, dst):
+                async for packet in src:
+                    if packet.type == WSMsgType.BINARY:
+                        await dst.send_bytes(packet.data)
+                    elif packet.type == WSMsgType.TEXT:
+                        await dst.send_str(packet.data)
+                await dst.close()
+            left = asyncio.create_task(forward(local, remote))
+            right = asyncio.create_task(forward(remote, local))
+            _, pending = await asyncio.wait({left, right}, return_when=asyncio.FIRST_COMPLETED)
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(left, right, return_exceptions=True)
+            return local
+    async with client.request(request.method, upstream, headers=headers, data=await request.read(), allow_redirects=False) as reply:
+        outgoing = {k: reply.headers[k] for k in ("Content-Type", "Set-Cookie") if k in reply.headers}
+        return web.Response(status=reply.status, headers=outgoing, body=await reply.read())
+
+
 async def main():
     app = web.Application(middlewares=[authorize])
     app["sizes"] = []
@@ -105,8 +138,22 @@ async def main():
     await runner.setup()
     site = web.TCPSite(runner,"127.0.0.1",0)
     await site.start()
-    print(runner.addresses[0][1], flush=True)
-    await asyncio.Event().wait()
+    port = runner.addresses[0][1]
+    candidates = {item[4][0] for item in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)}
+    lan = next((ip for ip in sorted(candidates) if ip_address(ip).is_private and not ip_address(ip).is_loopback), None)
+    if lan is None:
+        raise RuntimeError("A private IPv4 interface is required to verify LAN login")
+    proxy = web.Application()
+    proxy["origin"] = f"http://127.0.0.1:{port}"
+    async with ClientSession(cookie_jar=DummyCookieJar()) as client:
+        proxy["client"] = client
+        proxy.router.add_route("*", "/forward/easy/{tail:.*}", reverse_proxy)
+        gateway = web.AppRunner(proxy)
+        await gateway.setup()
+        await web.TCPSite(gateway, lan, 0).start()
+        import json
+        print(json.dumps({"port":port,"address":f"{lan}:{gateway.addresses[0][1]}/forward/easy","token":TOKEN}), flush=True)
+        await asyncio.Event().wait()
 
 if __name__ == "__main__":
     asyncio.run(main())

@@ -166,3 +166,12 @@ dialog input,dialog select,dialog textarea {display:block;width:100%;margin-top:
 #tools-body textarea {min-height:140px;resize:vertical}
 #tools-body .palette-item {white-space:normal}
 @media (max-width:1050px) {.host-page {grid-template-columns:145px minmax(0,1fr) 210px}.host-center {padding:18px 12px}#host-columns,.host-row {grid-template-columns:minmax(100px,1.2fr) minmax(80px,1fr) 56px}.host-last,#host-columns span:last-child {display:none}.monitor-scroll {padding:8px}.file-columns,.file-row {grid-template-columns:1fr 64px 105px}.file-date {font-size:10px}}
+
+.update-box {margin-top:18px;padding-top:16px;border-top:1px solid var(--line)}
+.update-box h3 {margin:0;font-size:14px}
+.update-box .dialog-head {margin-bottom:7px}
+.update-message {color:var(--quiet);font-size:12px;overflow-wrap:anywhere}
+.update-action {border:1px solid var(--line);background:var(--raised);margin-top:8px}
+.update-auto {display:flex;align-items:center;gap:6px}
+.update-auto input {width:auto;margin:0}
+#nav-settings.update-available::after {content:"";position:absolute;right:3px;top:3px;width:6px;height:6px;border-radius:100%;background:var(--blue)}

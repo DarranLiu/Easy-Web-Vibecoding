@@ -1,4 +1,4 @@
-use std::{net::IpAddr, sync::Arc, time::Duration};
+use std::{net::{Ipv4Addr, Ipv6Addr}, sync::Arc, time::Duration};
 
 use reqwest::{
     cookie::{CookieStore, Jar},
@@ -17,16 +17,32 @@ pub struct Server {
     jar: Arc<Jar>,
 }
 
+fn private_v4(ip: Ipv4Addr) -> bool {
+    let [a, b, _, _] = ip.octets();
+    ip.is_private() || ip.is_loopback() || ip.is_link_local() || (a == 100 && (64..128).contains(&b))
+}
+
 fn server_url(address: &str) -> Result<Url> {
-    let mut url = Url::parse(address.trim()).map_err(|_| "请输入完整的服务地址，例如 http://127.0.0.1:18000".to_string())?;
-    let local = match url.host() {
-        Some(Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
-        Some(Host::Ipv4(ip)) => IpAddr::V4(ip).is_loopback(),
-        Some(Host::Ipv6(ip)) => IpAddr::V6(ip).is_loopback(),
-        None => false,
-    };
-    if url.host().is_none() || !(url.scheme() == "https" || (url.scheme() == "http" && local)) {
-        return Err("远程连接请使用 HTTPS，或通过 SSH 隧道连接本机回环地址。".into());
+    let raw = address.trim();
+    if raw.is_empty() || raw.starts_with('/') || raw.contains('\\') || raw.chars().any(char::is_whitespace) {
+        return Err("请填写服务地址，例如 192.168.1.20:8000 或 https://my-tunnel.example/workspace".into());
+    }
+    let explicit = raw.contains("://");
+    let normalized = if explicit { raw.to_owned() } else if let Ok(ip) = raw.parse::<Ipv6Addr>() {
+        format!("https://[{ip}]")
+    } else { format!("https://{raw}") };
+    let mut url = Url::parse(&normalized).map_err(|_| "请检查地址、端口与路径。".to_string())?;
+    if url.host().is_none() || !matches!(url.scheme(), "http" | "https") || raw.contains('@') {
+        return Err("服务地址须使用 HTTP 或 HTTPS，凭据请填入登录框。".into());
+    }
+    if !explicit {
+        let private = match url.host() {
+            Some(Host::Domain(name)) => name == "localhost" || !name.contains('.') || name.ends_with(".local"),
+            Some(Host::Ipv4(ip)) => private_v4(ip),
+            Some(Host::Ipv6(ip)) => ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local() || ip.to_ipv4_mapped().is_some_and(private_v4),
+            None => false,
+        };
+        if private { url = Url::parse(&normalized.replacen("https://", "http://", 1)).map_err(|_| "无效的 HTTP 地址")?; }
     }
     if !url.username().is_empty() || url.password().is_some() || url.query().is_some() || url.fragment().is_some() {
         return Err("服务地址不能含用户名、密码、查询参数或片段。".into());
@@ -35,6 +51,11 @@ fn server_url(address: &str) -> Result<Url> {
         url.path_segments_mut().map_err(|_| "无效地址")?.push("");
     }
     Ok(url)
+}
+
+#[tauri::command]
+pub fn normalize_address(address: String) -> Result<String> {
+    server_url(&address).map(|u| u.as_str().trim_end_matches('/').to_string())
 }
 
 async fn response(request: RequestBuilder) -> Result<Value> {
@@ -140,9 +161,17 @@ impl Server {
 mod tests {
     use super::*;
     #[test]
-    fn endpoint_preserves_prefix_and_restricts_plaintext() {
+    fn endpoint_preserves_tunnel_prefixes_and_recognizes_lan_addresses() {
         assert_eq!(server_url("https://test.invalid/easy").unwrap().join("api/config").unwrap().path(), "/easy/api/config");
-        for s in ["http://127.0.0.1:18000", "http://[::1]:8000", "https://test.invalid"] { assert!(server_url(s).is_ok()); }
-        for s in ["http://test.invalid", "file:///C:/", "https://u:p@test.invalid", "https://test.invalid/?token=x"] { assert!(server_url(s).is_err()); }
+        for s in ["http://127.0.0.1:18000", "http://[::1]:8000", "https://test.invalid", "http://public-tunnel.example:41080", "10.1.2.3:8000"] { assert!(server_url(s).is_ok()); }
+        for (input, expected) in [
+            ("192.168.10.12:8000", "http://192.168.10.12:8000/"),
+            ("my-server.local:8080/ws", "http://my-server.local:8080/ws/"),
+            ("100.85.1.1:8000", "http://100.85.1.1:8000/"),
+            ("[fd00::2]:8000", "http://[fd00::2]:8000/"),
+            ("tunnel.example/prefix", "https://tunnel.example/prefix/"),
+            ("https://10.0.0.8:8443", "https://10.0.0.8:8443/"),
+        ] { assert_eq!(server_url(input).unwrap().as_str(), expected); }
+        for s in ["ftp://test.invalid", "", "file:///C:/", "https://u:p@test.invalid", "https://test.invalid/?token=x"] { assert!(server_url(s).is_err()); }
     }
 }

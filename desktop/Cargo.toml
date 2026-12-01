@@ -1,6 +1,6 @@
 [package]
 name = "easy-vibe-desktop"
-version = "0.1.0"
+version = "0.1.0-preview.3"
 edition = "2021"
 license = "MIT"
 description = "A Windows terminal and GPU workbench for Easy Web Vibecoding"
@@ -9,6 +9,9 @@ description = "A Windows terminal and GPU workbench for Easy Web Vibecoding"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+sha2 = "0.11"
+semver = "1"
+hex = "0.4"
 portable-pty = "0.9"
 rfd = { version = "0.15", default-features = false }
 sysinfo = "0.33"

@@ -1,6 +1,6 @@
 <!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Easy Vibe Desktop</title>
 <link rel="stylesheet" href="vendor/xterm.min.css"><link rel="stylesheet" href="workspace.css">
-<script defer src="vendor/lucide.min.js"></script><script defer src="vendor/xterm.min.js"></script><script defer src="vendor/addon-fit.min.js"></script><script defer src="workspace.js"></script><script defer src="workbench.js"></script></head>
+<script defer src="vendor/lucide.min.js"></script><script defer src="vendor/xterm.min.js"></script><script defer src="vendor/addon-fit.min.js"></script><script defer src="workspace.js"></script><script defer src="workbench.js"></script><script defer src="updates.js"></script></head>
 <body>
 <header class="titlebar"><div class="brand"><b>❯_</b> Easy Vibe</div><button id="command-search"><i data-symbol="Search"></i>搜索主机、会话、命令或笔记<kbd>Ctrl K</kbd></button><div class="window-actions"><button id="win-min" class="icon" aria-label="最小化" title="最小化" ><i data-symbol="Minus"></i></button><button id="win-max" class="icon" aria-label="最大化或还原" title="最大化或还原" ><i data-symbol="Square"></i></button><button id="win-close" class="icon" aria-label="关闭窗口" title="关闭窗口" ><i data-symbol="X"></i></button></div></header>
 <div class="shell">
@@ -39,15 +39,15 @@
 <dialog id="host-dialog"><form id="host-form"><div class="dialog-head"><h2 id="host-form-title">新建主机</h2><button type="button" data-close>×</button></div>
 <label>显示名称<input id="asset-name" required maxlength="80"></label><label>连接类型<select id="asset-kind"><option value="ssh">SSH</option><option value="easy">Easy 工作区（Agent / tmux）</option><option value="local">本地 PowerShell</option></select></label>
 <div id="ssh-fields"><label>主机地址或 SSH 配置别名<input id="asset-host" placeholder="server.example" spellcheck="false"></label><div class="form-pair"><label>端口<input id="asset-port" type="number" min="1" max="65535" value="22"></label><label>用户名<input id="asset-user" autocomplete="off"></label></div><label>密钥路径（可选，也可用 ssh-agent）<input id="asset-identity" spellcheck="false"></label><details><summary>SSH 高级设置</summary><label>自定义 known_hosts 路径（可选）<input id="asset-trust" spellcheck="false"></label></details></div>
-<label id="easy-field" hidden>服务地址<input id="asset-url" type="url" placeholder="http://127.0.0.1:18000"></label><div class="form-pair"><label>分组<input id="asset-group" placeholder="未分组"></label><label>标签<input id="asset-tags" placeholder="用逗号分隔"></label></div><p id="asset-error" class="error"></p><button class="primary">保存主机</button></form></dialog>
+<label id="easy-field" hidden>服务地址<input id="asset-url" type="text" inputmode="url" placeholder="http://127.0.0.1:18000"></label><div class="form-pair"><label>分组<input id="asset-group" placeholder="未分组"></label><label>标签<input id="asset-tags" placeholder="用逗号分隔"></label></div><p id="asset-error" class="error"></p><button class="primary">保存主机</button></form></dialog>
 <dialog id="palette"><div class="dialog-head"><h2>全局搜索</h2><button data-close>×</button></div><input id="palette-query" placeholder="搜索主机、会话和命令"><div id="palette-items" class="scroll"></div></dialog>
 <dialog id="tools-dialog"><div class="dialog-head"><h2 id="tools-title"></h2><button data-close>×</button></div><div id="tools-body"></div></dialog>
 <dialog id="name-dialog"><form id="name-form"><div class="dialog-head"><h2 id="name-title"></h2><button type="button" data-close>×</button></div><label>名称<input id="name-input" required></label><p id="name-error" class="error"></p><button class="primary">确定</button></form></dialog>
   <dialog id="connection-dialog"><form id="login-form">
     <div class="dialog-head"><h2>连接服务器</h2><button type="button" class="icon" data-close aria-label="关闭">×</button></div>
-    <label for="address">Easy Web Vibecoding 服务地址</label><input id="address" type="url" value="http://127.0.0.1:18000" placeholder="https://server.example" required spellcheck="false">
+    <label for="address">Easy Web Vibecoding 服务地址</label><input id="address" type="text" inputmode="url" value="http://127.0.0.1:18000" placeholder="https://server.example" required spellcheck="false">
     <label for="token">访问令牌</label><input id="token" type="password" autocomplete="off" placeholder="服务端关闭认证时可留空">
-    <p class="hint">使用 SSH 隧道时，填写本机转发地址。令牌仅用于本次连接。</p><p id="login-error" class="error" role="alert"></p>
+    <p class="hint">可填局域网地址（如 192.168.1.20:8000），也可填内网穿透域名及路径（如 https://vibe.example/easy）。HTTP 连接会以明文传送令牌，请用于可信网络。</p><p id="login-error" class="error" role="alert"></p>
     <button id="login" class="primary">连接工作区</button>
   </form></dialog>
   <dialog id="new-dialog"><form id="create-form">

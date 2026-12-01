@@ -49,7 +49,7 @@ const workbench = (() => {
     $("asset-url").required=kind==="easy";$("asset-host").required=kind==="ssh";
   }
   $("asset-kind").onchange=typeFields;
-  $("host-form").onsubmit=e=>{
+  $("host-form").onsubmit=async e=>{
     e.preventDefault();const val=k=>$("asset-"+k).value.trim(),kind=val("kind"),prior=byId(editing);
     const h={id:editing || crypto.randomUUID(),kind,name:val("name"),group:val("group") || "未分组",
       tags:[...new Set(val("tags").split(/[,，]/).map(t=>t.trim()).filter(Boolean))],favorite:prior?.favorite,last:prior?.last};
@@ -57,7 +57,7 @@ const workbench = (() => {
       if(!h.name)throw Error("请填写显示名称");
       if(kind==="ssh") {Object.assign(h,{host:val("host"),port:Number(val("port")),user:val("user"),identity:val("identity"),known_hosts:val("trust")});
         if(!/^[a-z0-9_.:[\]-]+$/i.test(h.host) || h.host.startsWith("-") || !/^[a-z0-9_.-]*$/i.test(h.user) || h.user.startsWith("-")) throw Error("请检查主机地址与用户名");}
-      if(kind==="easy"){const u=new URL(val("url"));if(!["http:","https:"].includes(u.protocol)||u.password||u.username||u.search||u.hash)throw Error("请填写服务地址，登录凭据在连接时输入");h.url=u.href.replace(/\/$/,"");}
+      if(kind==="easy") h.url=await invoke("normalize_address",{address:val("url")});
       hosts=prior?hosts.map(p=>p.id===h.id?h:p):[...hosts,h];persist();activeHost=h.id;filter="all";
       $("host-filter").value="";$("filter-protocol").value="";$("host-dialog").close();renderHosts();
     }catch(err){$("asset-error").textContent=errorText(err);}
@@ -266,7 +266,7 @@ const workbench = (() => {
   function fontSize(){return Math.max(10,Math.min(26,Number(stored("font",14)) || 14));}
   function settings(){const label=make("label","","终端字号"),size=make("input");size.type="number";size.min=10;size.max=26;size.value=fontSize();label.append(size);
     tools("工作台设置",label,button("保存",()=>{save("font",Math.max(10,Math.min(26,Number(size.value)||14)));for(const t of tabs.values()){
-      t.term.options.fontSize=fontSize();if(!t.surface.hidden)t.fit.fit();}$("tools-dialog").close();},"primary"));}
+      t.term.options.fontSize=fontSize();if(!t.surface.hidden)t.fit.fit();}$("tools-dialog").close();},"primary"),desktopUpdates.panel());}
   function palette(){ $("palette-query").value="";paletteResults();show("palette");$("palette-query").focus();}
   function paletteResults(){
     const query=$("palette-query").value.trim().toLowerCase(),note=stored("notes","");

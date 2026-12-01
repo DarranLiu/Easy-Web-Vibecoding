@@ -55,9 +55,12 @@ async function disconnect() {
 $("login-form").addEventListener("submit", async e => {
   e.preventDefault(); if (config) clearWorkspace();
   const seq = ++generation;
-  const address = $("address").value.trim(), token = $("token").value;
+  let address = $("address").value.trim();
+  const token = $("token").value;
   $("login").disabled = true; $("login-error").textContent = ""; status("正在连接…");
   try {
+    address = await invoke("normalize_address",{address});
+    $("address").value = address;
     const cfg = await invoke("connect", {address,token});
     if (seq !== generation) return;
     config = cfg; $("token").value = ""; $("connection-dialog").close();

@@ -44,7 +44,8 @@ async function run() {
   let app, cdp;
   try {
     const lines=createInterface({input:service.stdout});
-    const [port]=await Promise.race([once(lines,"line"),once(service,"exit").then(()=>{throw Error("Fixture exited early");})]);
+    const [serviceInfo]=await Promise.race([once(lines,"line"),once(service,"exit").then(()=>{throw Error("Fixture exited early");})]);
+    const {port,address,token}=JSON.parse(serviceInfo);
     const debugPort=await freePort();
     app=spawn(path.resolve(__dirname,"../target/release/easy-vibe-desktop.exe"),[],{env:{
       ...process.env, WEBVIEW2_USER_DATA_FOLDER:profile,
@@ -65,6 +66,8 @@ async function run() {
     const wait=(expr,label)=>until(()=>js(expr),label);
     await wait("document.getElementById('welcome-action') && typeof config !== 'undefined'","workspace loaded");
     await wait("typeof workbench!=='undefined' && !document.getElementById('host-page').hidden && document.querySelectorAll('.host-row').length===2","host library");
+    await click("nav-settings"); await wait("document.querySelector('.version-line')?.textContent.includes(document.documentElement.dataset.clientVersion) && !!document.documentElement.dataset.clientVersion","updater settings initialized");
+    await js("document.querySelector('#tools-dialog [data-close]').click()");
     await click("add-host"); await fill("asset-name","Integration node"); await fill("asset-host","node.example");
     await js("document.getElementById('host-form').requestSubmit()");
     await wait("document.querySelectorAll('.host-row').length===3","saved SSH profile");
@@ -99,9 +102,9 @@ async function run() {
     await wait("entries.some(e=>e.name==='renamed.txt')","SFTP rename");
     await js("document.querySelector('.tab.active .icon').click()");
     await click("welcome-action");
-    await fill("address","http://127.0.0.1:"+port); await fill("token","invalid"); await click("login");
+    await fill("address",address); await fill("token","invalid"); await click("login");
     await wait("document.getElementById('login-error').textContent.includes('401')","reject invalid token");
-    await fill("token","fixture-token"); await click("login");
+    await fill("token",token); await click("login");
     await wait("document.querySelector('#sessions .session') && document.querySelectorAll('.gpu-card').length===2","authenticated workspace");
     await click("footer-gpu");
     assert.ok((await js("document.getElementById('gpu').innerText")).includes("采样超时"));
@@ -110,7 +113,7 @@ async function run() {
     await wait(terminalText+".includes('研究任务已就绪')","split UTF-8 frames displayed through xterm");
     await cdp.call("Input.insertText",{text:"echo 训练任务"});
     await wait(terminalText+".includes('echo 训练任务')","native terminal input round trip");
-    const rows=await fetch("http://127.0.0.1:"+port+"/api/login",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({token:"fixture-token"})});
+    const rows=await fetch("http://127.0.0.1:"+port+"/api/login",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({token})});
     const cookie=rows.headers.get("set-cookie").split(";")[0];
     assert.ok((await (await fetch("http://127.0.0.1:"+port+"/native-test/sizes",{headers:{cookie}})).json()).length,"server received terminal geometry");
     await js("[...document.querySelectorAll('.file-row')].find(b=>b.innerText.includes('日志')).dispatchEvent(new MouseEvent('dblclick'))");
@@ -135,7 +138,7 @@ async function run() {
     await fs.writeFile(path.resolve(__dirname,"../preview.png"),Buffer.from(png.data,"base64"));
     await click("connection-button");
     await wait("tabs.size===0 && document.getElementById('new').disabled && !document.querySelector('.gpu-card')","disconnect clears remote data");
-    assert.equal(await js("Object.values(localStorage).includes('fixture-token')"),false);
+    assert.equal(await js("Object.values(localStorage).some(value=>value.includes("+JSON.stringify(token)+"))"),false);
     console.log("Passed native login, terminal bytes/input/resize, session creation/detach, file preview, GPU refresh and disconnect.");
   } finally {
     cdp?.close(); if(app) app.kill(); service.kill(); sshServer.kill();

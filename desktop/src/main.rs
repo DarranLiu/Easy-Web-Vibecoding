@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod server;
+mod update;
 mod native;
 mod files;
 mod sftp;
@@ -170,9 +171,11 @@ fn window_action(op: String, window: tauri::Window) -> Result<()> {
 }
 
 fn main() {
+    if update::run_helper() { return; }
     tauri::Builder::default()
         .manage(Mutex::new(Workspace::default()))
-        .invoke_handler(tauri::generate_handler![connect, disconnect, read_resource, new_session, attach, terminal_input, detach, native_attach, files::browse, files::change_file, files::transfer, metrics::sample, window_action])
+        .manage(update::Updates::default())
+        .invoke_handler(tauri::generate_handler![connect, disconnect, read_resource, new_session, attach, terminal_input, detach, native_attach, files::browse, files::change_file, files::transfer, metrics::sample, window_action, server::normalize_address, update::updater_ready, update::check_update, update::download_update, update::install_update])
         .run(tauri::generate_context!())
         .expect("start Easy Vibe Desktop");
 }
