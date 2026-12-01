@@ -47,6 +47,8 @@ jobs:
           set -euo pipefail
           gh api "repos/$GH_REPO/actions/runs/$RUN" > run.json
           jq -e --arg repo "$GH_REPO" --arg sha "$BUILD_SHA" '.head_repository.full_name==$repo and .head_sha==$sha and .path==".github/workflows/windows-desktop.yml" and .conclusion=="success"' run.json
+          gh api "repos/$GH_REPO/compare/$BUILD_SHA...$GITHUB_SHA" > release-diff.json
+          jq -e '(.status=="ahead" or .status=="identical") and ([.files[].filename] - [".github/desktop-preview.json",".github/workflows/publish-desktop-preview-channel.yml"] | length==0)' release-diff.json
           gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GH_REPO/contents/desktop/Cargo.toml?ref=$BUILD_SHA" > built.toml
           python -c 'import os,tomllib; assert tomllib.load(open("built.toml","rb"))["package"]["version"] == os.environ["VERSION"]'
           gh api "repos/$GH_REPO/actions/runs/$RUN/artifacts" > artifacts.json
@@ -80,11 +82,19 @@ jobs:
             printf '截图中的远程会话和 GPU 来自回归测试服务。\n'
           } > notes.md
           if ! gh release view "$tag" > /dev/null 2>&1; then
-            gh release create "$tag" "$ZIP" easy-vibe-desktop.exe hosts-preview.png preview.png --target "$BUILD_SHA" --prerelease --latest=false --title "Easy Vibe Desktop $VERSION · Windows x64" --notes-file notes.md
+            gh release create "$tag" "$ZIP" easy-vibe-desktop.exe hosts-preview.png preview.png --target "$GITHUB_SHA" --prerelease --latest=false --title "Easy Vibe Desktop $VERSION · Windows x64" --notes-file notes.md
           fi
           for name in "$ZIP" easy-vibe-desktop.exe hosts-preview.png preview.png; do
             curl --fail --location --silent --show-error --retry 7 --retry-all-errors "https://github.com/$GH_REPO/releases/download/$tag/$name" --output "public-$name"
             cmp "$name" "public-$name"
+          done
+          for attempt in {1..8}; do
+            if curl --fail --silent --show-error "https://api.github.com/repos/$GH_REPO/releases?per_page=100" -o public-feed.json && jq -e --arg tag "$tag" --arg digest "sha256:$digest" 'any(.[]; .tag_name==$tag and .draft==false and any(.assets[]; .name=="easy-vibe-desktop.exe" and .digest==$digest))' public-feed.json >/dev/null; then
+              echo "Official application update visible in anonymous public release feed"
+              break
+            fi
+            if [ "$attempt" = 8 ]; then exit 1; fi
+            sleep 8
           done
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "commit=$BUILD_SHA" >> "$GITHUB_OUTPUT"
