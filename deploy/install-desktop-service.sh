@@ -14,7 +14,7 @@ die() { say "$*" >&2; exit 1; }
 command -v python3 >/dev/null || die "自动部署需要 Python 3.10+、Debian/Ubuntu 和 systemd。"
 
 probe() {
-  python3 - "$bind_address" "$listen_port" <<'PY'
+  python3 - "${1:-$bind_address}" "${2:-$listen_port}" <<'PY'
 import ipaddress, json, socket, sys, urllib.error, urllib.request
 ip=ipaddress.ip_address(sys.argv[1])
 port=int(sys.argv[2])
@@ -53,6 +53,52 @@ case "$result" in
   11) die "所选端口已有其他服务，已停止部署。" ;;
   *) die "无法验证目标主机的监听地址。请核对 SSH 主机和监听 IP。" ;;
 esac
+
+
+# First check loopback on the same port. Existing deployments often listen only there behind a tunnel.
+if [[ "$bind_address" != "127.0.0.1" && "$bind_address" != "::1" ]]; then
+  if probe 127.0.0.1 "$listen_port"; then
+    say "已有 Easy 服务监听 127.0.0.1:$listen_port。请连接现有隧道或调整已有服务的访问入口。"
+    say "EV_ELSEWHERE_$nonce"
+    exit 0
+  fi
+fi
+# Identify this user's actual uvicorn process by its entry point and project source.
+# No token, process environment or unrelated listening ports are read.
+other=$(python3 - <<'PY'
+import os
+from pathlib import Path
+for proc in Path("/proc").glob("[0-9]*"):
+    try:
+        if proc.stat().st_uid != os.getuid():
+            continue
+        args=[os.fsdecode(arg) for arg in (proc/"cmdline").read_bytes().split(b"\0") if arg]
+        if "backend.main:app" not in args or not any(Path(arg).name=="uvicorn" for arg in args):
+            continue
+        with (proc/"cwd"/"backend"/"main.py").open("rb") as stream:
+            signature=stream.read(256*1024)
+        if b"Web CC Terminal" not in signature or b"cc_web_token" not in signature:
+            continue
+        def option(name, default):
+            for i, arg in enumerate(args):
+                if arg==name and i+1<len(args):
+                    return args[i+1]
+                if arg.startswith(name+"="):
+                    return arg.split("=",1)[1]
+            return default
+        # Emit only a numeric PID and port, never arbitrary terminal text from argv.
+        port=option("--port","8000")
+        print("PID "+proc.name+(" / port "+port if port.isdecimal() else ""))
+        break
+    except (OSError, ValueError):
+        continue
+PY
+)
+if [[ -n "$other" ]]; then
+  say "此 SSH 用户已有 Easy 后端（$other）。请核对现有监听与隧道映射；没有创建第二套服务。"
+  say "EV_ELSEWHERE_$nonce"
+  exit 0
+fi
 
 [[ -e /etc/debian_version && -d /run/systemd/system ]] || die "此自动安装器支持使用 systemd 的 Debian/Ubuntu。"
 for program in sudo systemctl loginctl flock; do command -v "$program" >/dev/null || die "缺少 $program"; done

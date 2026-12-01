@@ -56,6 +56,11 @@ const desktopDeploy = (() => {
       else $("login-error").textContent=res.detail;}
     catch(e){if(id===loginProbe)$("login-error").textContent=errorText(e);}
   };
+  $("service-ssh").onclick=async()=>{
+    try{const address=await invoke("normalize_address",{address:$("address").value});
+      offer(address,"将在你指定的 SSH 源站核对现有服务。",null);}
+    catch(e){$("login-error").textContent=errorText(e);}
+  };
   function fromHost(profile){
     const address=serviceAddress(profile);
     openLogin(address);
@@ -101,6 +106,7 @@ const desktopDeploy = (() => {
     d.tail=(d.tail+d.decoder.decode(bytes,{stream:true})).slice(-8192);
     const clean=d.tail.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g,"").replace(/[\r\n]/g,""),key=d.spec.nonce;
     if(!d.sent&&clean.includes("EV_TOKEN_"+key)){d.sent=true;send(t,{type:"input",data:d.token+"\r"});}
+    if(clean.includes("EV_ELSEWHERE_"+key)){d.done=true;d.token="";d.tail="";t.note="此 SSH 用户已有 Easy 服务，请核对终端中的端口和隧道映射。";status(t.note);return;}
     const fresh=clean.includes("EV_INSTALLED_"+key);
     if(fresh||clean.includes("EV_EXISTS_"+key)){
       d.done=true;const token=fresh&&d.sent?d.token:"";d.token="";d.tail="";void reconnect(t,token);

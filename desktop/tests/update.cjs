@@ -28,7 +28,8 @@ async function closed(port){
 }
 async function main(){
   const original=path.resolve(__dirname,"../target/release/easy-vibe-desktop.exe");
-  const version=JSON.parse(await fs.readFile(path.resolve(__dirname,"../tauri.conf.json"),"utf8")).version;
+  const configured=JSON.parse(await fs.readFile(path.resolve(__dirname,"../tauri.conf.json"),"utf8")).version;
+  const version=process.argv[2]==="official" && process.env.EV_UPDATE_BASELINE_VERSION || configured;
   const dir=await fs.mkdtemp(path.join(os.tmpdir(),"Easy Vibe update "));
   const name="My Easy Vibe.exe",exe=path.join(dir,name),port=await freePort();
   const env={...process.env,WEBVIEW2_USER_DATA_FOLDER:path.join(dir,"webview"),

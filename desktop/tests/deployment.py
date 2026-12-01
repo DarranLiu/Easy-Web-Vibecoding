@@ -87,6 +87,11 @@ def main():
     assert json.load(client.open(root+"/api/config", timeout=10))["types"]["shell"]
     again, wrote, log = run(port)
     assert not again and not wrote and "EV_EXISTS_" in log and "sudo" not in log, log
+    with socket.socket() as other:
+        other.bind(("127.0.0.1",0))
+        different_port=other.getsockname()[1]
+    code, wrote, log = run(different_port)
+    assert not code and not wrote and "EV_ELSEWHERE_" in log, log
     print("Verified collision handling, sudo denial, ordinary-user systemd installation, token login and existing-service reuse.")
 
 
