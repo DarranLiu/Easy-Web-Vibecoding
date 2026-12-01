@@ -38,7 +38,7 @@ impl Deployment {
             return Err("请指定本机回环或私网 IP，以及 1024–65535 之间的端口。".into());
         }
         // Only the bundled installer is executable. Remote arguments are parsed above.
-        const SOURCE_COMMIT: &str = "09124fb01a388d221650709d32cfd5e2abc2d6d4";
+        const SOURCE_COMMIT: &str = env!("EASY_VIBE_BACKEND_COMMIT");
         let installer = include_str!("../../deploy/install-desktop-service.sh").replace("\r\n","\n");
         let quoted = installer.replace('\'', "'\\''");
         Ok(format!("bash -c '{quoted}' -- {} {} {} {SOURCE_COMMIT}",self.bind,self.port,self.nonce))

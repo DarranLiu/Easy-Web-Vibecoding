@@ -16,7 +16,7 @@ import time
 import urllib.request
 
 SCRIPT = Path(__file__).resolve().parents[2] / "deploy/install-desktop-service.sh"
-REV = "09124fb01a388d221650709d32cfd5e2abc2d6d4"
+REV = os.environ["EASY_VIBE_BACKEND_REV"]
 TOKEN = secrets.token_hex(32)
 
 

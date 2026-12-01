@@ -9,6 +9,9 @@ concurrency:
   group: windows-desktop-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  EASY_VIBE_BACKEND_REV: ${{ github.sha }}
+
 permissions:
   contents: read
 
