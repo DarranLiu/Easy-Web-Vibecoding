@@ -1,0 +1,72 @@
+name: Publish Windows desktop preview 2
+on:
+  push:
+    branches: [desktop/windows-rust]
+    paths: ['.github/workflows/publish-desktop-preview-2.yml']
+
+permissions: {}
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_REPO: ${{ github.repository }}
+      TAG: desktop-v0.1.0-preview.2
+      ZIP: Easy-Vibe-Desktop-Windows-x64.zip
+      BUILD_SHA: 8576ac97c9a70859b97fe69cf0cdc94c7a4396c1
+      EXPECTED: 5100abed039d855dcd6ae68af019d4443bb273b0f424fb9135acdc5e83d42ab1
+    steps:
+      - name: Verify the source build and both artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO/actions/runs/46670441362" --jq .head_sha)" = "$BUILD_SHA"
+          test "$(gh api "repos/$GH_REPO/actions/runs/46670441362" --jq .conclusion)" = success
+          gh api "repos/$GH_REPO/actions/artifacts/15500267156/zip" > "$ZIP"
+          gh api "repos/$GH_REPO/actions/artifacts/15500743086/zip" > screenshots.zip
+          echo "$EXPECTED  $ZIP" | sha256sum --check
+          echo "f4e3c50eb5308e585c0bfacf466f6ba482a40bb9ceef2e72188b7bfcb0d5df1f  screenshots.zip" | sha256sum --check
+          unzip -q "$ZIP" -d verified
+          (cd verified && sha256sum --check SHA256.txt)
+          unzip -j screenshots.zip preview.png hosts-preview.png
+      - name: Publish the portable client and actual window screenshots
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cat > notes.md <<'EOF'
+          Windows x64 自用工作台预览版。下载 `Easy-Vibe-Desktop-Windows-x64.zip`，解压后运行 `easy-vibe-desktop.exe`。需要 WebView2；直接 SSH 和 SFTP 需要 Windows OpenSSH 客户端。
+
+          - 主机库支持收藏、分组、标签、搜索和列表 / 网格切换，双击即可连接。
+          - 可在一个工作区使用本地 PowerShell、直接 SSH 和已有 Easy 服务的 Agent / tmux 会话。终端支持左右、上下及三栏拆分。
+          - 下方文件区支持浏览、预览、上传、下载、新建和重命名。Easy 文本编辑支持版本检查。SSH 图形文件区使用已信任主机的密钥或 ssh-agent。
+          - 右侧按当前主机显示 CPU、内存、网络和磁盘；Easy 模式保留多主机 GPU 与显存进程明细。Windows 本机的 NVIDIA 指标依赖已安装的 nvidia-smi。
+          - 可拖动面板边界，使用 Ctrl+K、命令片段和本地笔记。Easy 的 CPU 和网络概览需要开发分支上的 /api/system。
+          
+          [Windows EXE 端到端测试](https://github.com/DarranLiu/Easy-Web-Vibecoding/actions/runs/46670441362) · ZIP SHA-256 `5100abed039d855dcd6ae68af019d4443bb273b0f424fb9135acdc5e83d42ab1`
+
+          **主机库**
+          
+          ![主机库](https://github.com/DarranLiu/Easy-Web-Vibecoding/releases/download/desktop-v0.1.0-preview.2/hosts-preview.png)
+          
+          **终端、文件与 GPU**
+          
+          ![工作台](https://github.com/DarranLiu/Easy-Web-Vibecoding/releases/download/desktop-v0.1.0-preview.2/preview.png)
+          
+          两张图均截自 Windows 构建机上的客户端。远程会话和 GPU 数值来自测试服务。
+          EOF
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" "$ZIP" preview.png hosts-preview.png --target "$BUILD_SHA" --prerelease --latest=false --title "Easy Vibe Desktop · Windows 工作台 Preview 2" --notes-file notes.md
+          fi
+      - name: Verify all public links without credentials
+        run: |
+          set -euo pipefail
+          for name in "$ZIP" preview.png hosts-preview.png; do
+            curl --fail --location --silent --show-error --retry 6 --retry-all-errors "https://github.com/$GH_REPO/releases/download/$TAG/$name" --output "public-$name"
+            cmp "$name" "public-$name"
+          done
