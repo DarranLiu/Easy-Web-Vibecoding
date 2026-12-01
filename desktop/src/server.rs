@@ -73,15 +73,47 @@ impl Server {
             "gpu" => "api/gpu",
             "files" => "api/fs",
             "preview" => "api/fs/text",
+            "disk" => "api/disk",
+            "system" => "api/system",
+            "edit" => "api/fs/edit",
             _ => return Err("未知资源".into()),
         };
         let mut url = self.url(route)?;
         match resource {
-            "files" | "preview" => { url.query_pairs_mut().append_pair("path", path); }
+            "files" | "preview" | "edit" => { url.query_pairs_mut().append_pair("path", path); }
             "gpu" if refresh => { url.query_pairs_mut().append_pair("refresh", "1"); }
             _ => {}
         }
         response(self.client.get(url)).await
+    }
+
+    pub async fn modify(&self, op:&str, path:&str, name:&str, data:&str, etag:&str) -> Result<Value> {
+        let (route,body)=match op {
+            "mkdir" | "touch" => (format!("api/fs/{op}"), json!({"parent": path,"name": name})),
+            "rename" => ("api/fs/rename".into(),json!({"path":path,"name":name})),
+            "save" => return response(self.client.put(self.url("api/fs/edit")?).json(&json!({"path":path,"text":data,"etag":etag}))).await,
+            _ => return Err("未知文件操作".into()),
+        };
+        response(self.client.post(self.url(&route)?).json(&body)).await
+    }
+
+    pub async fn upload(&self, parent:&str, file:&std::path::Path) -> Result<()> {
+        let part=reqwest::multipart::Part::file(file).await.map_err(|e|e.to_string())?;
+        let form=reqwest::multipart::Form::new().text("parent",parent.to_owned()).part("file",part);
+        response(self.client.post(self.url("api/fs/upload")?).timeout(Duration::from_secs(1800)).multipart(form)).await?;
+        Ok(())
+    }
+
+    pub async fn download(&self, path:&str, out:&mut std::fs::File) -> Result<()> {
+        use std::io::Write;
+        let mut url=self.url("api/fs/download")?;
+        url.query_pairs_mut().append_pair("path",path);
+        let mut res=self.client.get(url).timeout(Duration::from_secs(1800)).send().await.map_err(|e|e.without_url().to_string())?
+            .error_for_status().map_err(|e|e.without_url().to_string())?;
+        while let Some(chunk)=res.chunk().await.map_err(|e|e.to_string())? {
+            out.write_all(&chunk).map_err(|e|e.to_string())?;
+        }
+        Ok(())
     }
 
     pub async fn create(&self, kind: &str, cwd: &str) -> Result<Value> {

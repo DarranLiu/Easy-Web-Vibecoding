@@ -1362,6 +1362,12 @@ async def disk_usage(addr: str = "local", path: str = "", refresh: int = 0, _=De
 
 
 # --- GPU monitor -------------------------------------------------------------
+@app.get("/api/system")
+def host_system_metrics(_=Depends(require_auth)):
+    from backend.host_metrics import snapshot
+    return snapshot()
+
+
 @app.get("/api/gpu")
 async def gpu_status(refresh: int = 0, _=Depends(require_auth)):
     # Probing shells out (ssh for remote hosts), so keep it off the event loop.

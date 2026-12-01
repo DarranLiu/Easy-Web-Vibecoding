@@ -1,6 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod server;
+mod native;
+mod files;
+mod sftp;
+mod metrics;
 
 use std::{collections::HashMap, sync::{Arc, Mutex}, time::Duration};
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -108,6 +112,23 @@ async fn pump(request: tokio_tungstenite::tungstenite::handshake::client::Reques
 }
 
 #[tauri::command]
+async fn native_attach(key: String, target: native::Target, sftp: bool, output: Channel<Output>, state: Desktop<'_>) -> Result<()> {
+    let (tx, rx) = mpsc::channel(96);
+    let (cancel, cancelled) = oneshot::channel();
+    {
+        let mut w = state.lock().unwrap();
+        if w.links.contains_key(&key) { return Err("会话已打开".into()); }
+        w.links.insert(key.clone(), Link { input: tx, _cancel: cancel });
+    }
+    let result = tokio::select! {
+        r = native::terminal(target, sftp, rx, output) => r,
+        _ = cancelled => Ok(()),
+    };
+    state.lock().unwrap().links.remove(&key);
+    result
+}
+
+#[tauri::command]
 async fn attach(key: String, sid: String, output: Channel<Output>, state: Desktop<'_>) -> Result<()> {
     let (tx, rx) = mpsc::channel(96);
     let (cancel, cancelled) = oneshot::channel();
@@ -138,7 +159,7 @@ fn detach(key: String, state: Desktop<'_>) { state.lock().unwrap().links.remove(
 fn main() {
     tauri::Builder::default()
         .manage(Mutex::new(Workspace::default()))
-        .invoke_handler(tauri::generate_handler![connect, disconnect, read_resource, new_session, attach, terminal_input, detach])
+        .invoke_handler(tauri::generate_handler![connect, disconnect, read_resource, new_session, attach, terminal_input, detach, native_attach, files::browse, files::change_file, files::transfer, metrics::sample])
         .run(tauri::generate_context!())
         .expect("start Easy Vibe Desktop");
 }
