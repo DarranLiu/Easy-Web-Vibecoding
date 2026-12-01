@@ -2,7 +2,15 @@ name: Tests
 
 on:
   push:
+    paths-ignore:
+      - 'desktop/**'
+      - '.github/workflows/windows-desktop.yml'
+      - '.github/workflows/publish-desktop-preview-*.yml'
   pull_request:
+
+concurrency:
+  group: web-tests-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -51,5 +59,10 @@ jobs:
       - run: pip install -r backend/requirements.txt
       - run: sudo apt-get update && sudo apt-get install -y tmux
       - run: npm ci
-      - run: npx playwright install --with-deps chromium
+      - name: Install Chromium and verify the runner can launch it
+        run: |
+          npx playwright install chromium
+          if ! node -e "require('playwright').chromium.launch().then(browser => browser.close()).catch(error => { console.error(error); process.exit(1) })"; then
+            npx playwright install-deps chromium
+          fi
       - run: npm run test:browser
