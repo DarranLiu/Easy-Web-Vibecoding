@@ -1,0 +1,102 @@
+// Exercise the packaged WebView2 window, Rust HTTP client, session cookie and WebSocket against a loopback fixture.
+const assert = require("node:assert/strict");
+const {spawn} = require("node:child_process");
+const fs = require("node:fs/promises");
+const net = require("node:net");
+const os = require("node:os");
+const path = require("node:path");
+const {once} = require("node:events");
+const {createInterface} = require("node:readline");
+const {setTimeout:delay} = require("node:timers/promises");
+
+async function until(fn, label, timeout=30000) {
+  const deadline = Date.now()+timeout;
+  let last;
+  do { try { const value=await fn(); if (value) return value; } catch (e) { last=e; } await delay(200); } while (Date.now()<deadline);
+  throw Error("Timed out: "+label+(last?" ("+last.message+")":""));
+}
+async function freePort() {
+  const s=net.createServer(); s.listen(0,"127.0.0.1"); await once(s,"listening");
+  const port=s.address().port; await new Promise(resolve=>s.close(resolve)); return port;
+}
+async function devtools(url) {
+  const ws=new WebSocket(url); await once(ws,"open"); const pending=new Map(); let seq=0;
+  ws.addEventListener("message", e=>{
+    const m=JSON.parse(e.data), pair=pending.get(m.id); if (!pair) return;
+    pending.delete(m.id); if (m.error) pair.reject(Error(m.error.message)); else pair.resolve(m.result);
+  });
+  const call=(method,params={})=>new Promise((resolve,reject)=>{
+    const id=++seq; pending.set(id,{resolve,reject});ws.send(JSON.stringify({id,method,params}));
+  });
+  const evaluate=async expression=>{
+    const m=await call("Runtime.evaluate",{expression,returnByValue:true,awaitPromise:true});
+    if (m.exceptionDetails) throw Error(m.exceptionDetails.exception?.description || m.exceptionDetails.text);
+    return m.result.value;
+  };
+  return {call,evaluate,close:()=>ws.close()};
+}
+async function run() {
+  const profile=await fs.mkdtemp(path.join(os.tmpdir(),"easy-vibe-webview-"));
+  const service=spawn("python",["-u",path.join(__dirname,"service.py")],{stdio:["ignore","pipe","inherit"],windowsHide:true});
+  let app, cdp;
+  try {
+    const lines=createInterface({input:service.stdout});
+    const [port]=await Promise.race([once(lines,"line"),once(service,"exit").then(()=>{throw Error("Fixture exited early");})]);
+    const debugPort=await freePort();
+    app=spawn(path.resolve(__dirname,"../target/release/easy-vibe-desktop.exe"),[],{env:{
+      ...process.env, WEBVIEW2_USER_DATA_FOLDER:profile,
+      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:"--remote-debugging-port="+debugPort
+    },windowsHide:true});
+    const target=await until(async()=>{
+      if (app.exitCode!==null) throw Error("Window exited "+app.exitCode);
+      const list=await (await fetch("http://127.0.0.1:"+debugPort+"/json/list")).json();
+      return list.find(t=>t.type==="page"&&t.url.includes("tauri.localhost"));
+    },"WebView2 desktop page",60000);
+    cdp=await devtools(target.webSocketDebuggerUrl);
+    const js=cdp.evaluate;
+    const click=id=>js("document.getElementById("+JSON.stringify(id)+").click()");
+    const fill=(id,v)=>js("document.getElementById("+JSON.stringify(id)+").value="+JSON.stringify(v));
+    const wait=(expr,label)=>until(()=>js(expr),label);
+    await wait("document.getElementById('welcome-action') && typeof config !== 'undefined'","workspace loaded");
+    await click("welcome-action");
+    await fill("address","http://127.0.0.1:"+port); await fill("token","invalid"); await click("login");
+    await wait("document.getElementById('login-error').textContent.includes('401')","reject invalid token");
+    await fill("token","fixture-token"); await click("login");
+    await wait("document.querySelector('#sessions .session') && document.querySelectorAll('.gpu-card').length===2","authenticated workspace");
+    assert.ok((await js("document.getElementById('gpu').innerText")).includes("采样超时"));
+    await js("document.querySelector('#sessions .session').click()");
+    const terminalText="Array.from({length:tabs.get(selected).term.rows},(_,i)=>tabs.get(selected).term.buffer.active.getLine(i)?.translateToString(true)).join(' ')";
+    await wait(terminalText+".includes('研究任务已就绪')","split UTF-8 frames displayed through xterm");
+    await cdp.call("Input.insertText",{text:"echo 训练任务"});
+    await wait(terminalText+".includes('echo 训练任务')","native terminal input round trip");
+    const rows=await fetch("http://127.0.0.1:"+port+"/api/login",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({token:"fixture-token"})});
+    const cookie=rows.headers.get("set-cookie").split(";")[0];
+    assert.ok((await (await fetch("http://127.0.0.1:"+port+"/native-test/sizes",{headers:{cookie}})).json()).length,"server received terminal geometry");
+    await js("[...document.querySelectorAll('.file-row')].find(b=>b.innerText.includes('日志')).click()");
+    await wait("document.getElementById('preview').textContent==='epoch 17 · 完成'","encoded text preview path");
+    await js("document.querySelector('#preview-dialog [data-close]').click()");
+    await click("new"); await fill("kind","codex"); await click("create");
+    await wait("selected==='codex-b' && tabs.get(selected).ready && tabs.size===2","new agent terminal");
+    await click("split");
+    await wait("document.querySelectorAll('.surface:not([hidden])').length===2 && tabs.get('shell-a').term.cols < 100","two live terminal panes refit");
+    await js("tabs.get('shell-a').term.focus()");
+    await wait("selected==='shell-a'","focus follows split pane");
+    await js("tabs.get('codex-b').term.focus()");
+    await wait("selected==='codex-b'","return focus to agent pane");
+    await js("document.querySelector('.tab.active .icon').click()");
+    await wait("selected==='shell-a' && tabs.size===1","detach preserves other tab");
+    await js("document.querySelector('details').open=true");
+    await click("gpu-refresh");
+    await wait("gpuBusy===null && document.querySelector('details').open","GPU refresh preserves expanded processes");
+    const png=await cdp.call("Page.captureScreenshot",{format:"png"});
+    await fs.writeFile(path.resolve(__dirname,"../preview.png"),Buffer.from(png.data,"base64"));
+    await click("connection-button");
+    await wait("tabs.size===0 && document.getElementById('new').disabled && !document.querySelector('.gpu-card')","disconnect clears remote data");
+    assert.equal(await js("Object.values(localStorage).includes('fixture-token')"),false);
+    console.log("Passed native login, terminal bytes/input/resize, session creation/detach, file preview, GPU refresh and disconnect.");
+  } finally {
+    cdp?.close(); if(app) app.kill(); service.kill();
+    await fs.rm(profile,{force:true,recursive:true,maxRetries:5,retryDelay:200}).catch(()=>{});
+  }
+}
+run().catch(e=>{console.error(e);process.exitCode=1;});

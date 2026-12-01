@@ -24,7 +24,7 @@
     </nav>
     <main>
       <section class="terminal-section">
-        <div id="tabs" aria-label="打开的终端"><span class="placeholder-tab">终端工作区</span></div>
+        <div class="tabstrip"><div id="tabs" aria-label="打开的终端"><span class="placeholder-tab">终端工作区</span></div><button id="split" aria-pressed="false" title="打开两个标签后并排显示" disabled>并排</button></div>
         <div id="terminal-area">
           <div id="welcome"><b class="prompt-mark">❯_</b><h1 id="welcome-title">连接你的工作区</h1><p id="welcome-text">接回服务器上的终端，同时查看训练任务的 GPU 占用。</p><button id="welcome-action" class="primary">连接服务器</button></div>
           <div id="terminal-host" hidden></div>

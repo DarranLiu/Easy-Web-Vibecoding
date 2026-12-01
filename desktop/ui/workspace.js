@@ -9,6 +9,7 @@ const make = (tag, cls, value) => {
 const {invoke, Channel} = window.__TAURI__.core;
 const tabs = new Map();
 let generation = 0, config = null, sessions = [], selected = null;
+let splitPair = null;
 let folder = "", parent = null, fileSeq = 0, previewSeq = 0;
 let gpuBusy = null, sessionsSeq = 0;
 const read = (resource, path = "", refresh = false) => invoke("read_resource", {resource, path, refresh});
@@ -41,7 +42,7 @@ function createDialog() {
 function clearWorkspace() {
   generation++;
   for (const tab of [...tabs.values()]) disposeTab(tab);
-  selected = null; sessions = []; config = null; folder = ""; parent = null;
+  selected = null; splitPair = null; sessions = []; config = null; folder = ""; parent = null;
   fileSeq++; previewSeq++; sessionsSeq++; gpuBusy = null;
   $("folder").textContent = ""; $("server-label").textContent = "尚未连接"; $("up").disabled = true;
   $("gpu").replaceChildren(empty("等待服务器数据。")); $("sample").textContent = "尚无采样";
@@ -121,10 +122,12 @@ function renderTabs() {
     name.onclick = () => selectTab(t);
     const close = make("button","icon","×"); close.title = "分离会话"; close.setAttribute("aria-label","分离 " + liveName(t.s));
     close.onclick = () => {
-      const wasActive = selected === t.s.id; disposeTab(t);
+      const wasActive = selected === t.s.id;
+      const other = splitPair?.find(id => id !== t.s.id);
+      disposeTab(t);
       if (wasActive) {
         selected = null;
-        const next = [...tabs.values()].at(-1);
+        const next = tabs.get(other) || [...tabs.values()].at(-1);
         if (next) selectTab(next); else status("已分离，服务器任务继续运行。");
       }
       renderSessions(); renderTabs();
@@ -132,16 +135,29 @@ function renderTabs() {
     box.append(make("i","dot"+(t.ready?" live":"")),name,close); list.append(box);
   }
   $("terminal-host").hidden = !tabs.size; $("welcome").hidden = !!tabs.size;
+  $("terminal-host").classList.toggle("split", !!splitPair);
+  $("split").disabled = tabs.size < 2;
+  $("split").setAttribute("aria-pressed",String(!!splitPair));
+  $("split").textContent = splitPair ? "合并视图" : "并排";
+  for (const item of tabs.values()) {
+    item.surface.hidden = splitPair ? !splitPair.includes(item.s.id) : item.s.id !== selected;
+    item.surface.style.order = splitPair ? splitPair.indexOf(item.s.id) : 0;
+    item.surface.classList.toggle("focused",item.s.id === selected);
+  }
 }
 function disposeTab(t) {
+  if (splitPair?.includes(t.s.id)) splitPair = null;
   tabs.delete(t.s.id); clearTimeout(t.retry); t.observer.disconnect();
   const key = t.key; t.key = null; t.ready = false;
   if (key) void invoke("detach",{key}).catch(() => {});
   t.term.dispose(); t.surface.remove();
 }
 function selectTab(t) {
+  if (splitPair && !splitPair.includes(t.s.id)) {
+    const slot = splitPair.indexOf(selected);
+    splitPair[slot < 0 ? 0 : slot] = t.s.id;
+  }
   selected = t.s.id;
-  for (const item of tabs.values()) item.surface.hidden = item !== t;
   renderTabs(); renderSessions();
   requestAnimationFrame(() => {
     if (tabs.get(selected) !== t) return;
@@ -193,8 +209,9 @@ function openTab(s) {
   const term = new Terminal({cursorBlink:true, scrollback:5000, fontSize:14, fontFamily:'"Cascadia Mono",Consolas,"Microsoft YaHei UI",monospace',theme:{background:"#10151c",foreground:"#d9e4eb",cursor:"#9ceac5",selectionBackground:"#365446"}});
   const fit = new FitAddon.FitAddon(); term.loadAddon(fit); term.open(surface);
   const t = {s,surface,term,fit,ready:false,key:null,delay:1000,note:"正在连接…",queue:Promise.resolve()};
-  t.observer = new ResizeObserver(() => { if (selected === s.id && !surface.hidden) fit.fit(); });
+  t.observer = new ResizeObserver(() => { if (!surface.hidden && tabs.has(s.id)) fit.fit(); });
   t.observer.observe(surface); tabs.set(s.id,t);
+  surface.addEventListener("focusin", () => { if (splitPair && selected !== s.id) selectTab(t); });
   term.onData(data => send(t,{type:"input",data}));
   term.onResize(({cols,rows}) => send(t,{type:"resize",cols,rows}));
   let remainder = 0;
@@ -289,6 +306,11 @@ for (const b of document.querySelectorAll("[data-close]")) b.onclick = () => b.c
 action("connection-button",() => config ? disconnect() : loginDialog());
 action("welcome-action",() => config ? createDialog() : loginDialog()); action("new",createDialog);
 action("session-refresh",loadSessions); action("gpu-refresh",() => loadGpu(true)); action("file-refresh",() => loadFiles(folder)); action("up",() => { if (parent !== null) void loadFiles(parent); });
+action("split",() => {
+  if (tabs.size < 2) return;
+  splitPair = splitPair ? null : [selected,[...tabs.keys()].find(id => id !== selected)];
+  selectTab(tabs.get(selected));
+});
 try { $("address").value = localStorage.getItem("vibe-address") || $("address").value; } catch {}
 setInterval(() => { if (config && !document.hidden) { void loadGpu(); void loadSessions(); } },10000);
 panelState();
