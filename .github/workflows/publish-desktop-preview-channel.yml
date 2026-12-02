@@ -62,7 +62,7 @@ jobs:
           gh api "repos/$GH_REPO/actions/artifacts/$pics/zip" > screens.zip
           sum=$(jq -er '.artifacts[] | select(.name=="Desktop-preview") | .digest | sub("^sha256:";"")' artifacts.json)
           echo "$sum  screens.zip" | sha256sum --check
-          unzip -j screens.zip preview.png hosts-preview.png tasks-preview.png
+          unzip -j screens.zip preview.png hosts-preview.png tasks-preview.png layout-preview.png
       - name: Publish portable ZIP and update EXE
         id: publish
         run: |
@@ -72,7 +72,9 @@ jobs:
           digest=$(sha256sum easy-vibe-desktop.exe | cut -d' ' -f1)
           {
             printf 'Windows x64 便携工作台。首次使用或从 Preview 1 / 2 升级，请下载 ZIP，解压后运行 easy-vibe-desktop.exe。\n\n'
-            printf '新增跨主机任务队列：在侧栏查看本次登录的 Easy 服务，按活动状态、主机和目录筛选，接回终端或将符合条件的已停止会话加入原主机的恢复队列。\n\n'
+            printf '用与网页版相同的访问 Key 登录同一 Easy 服务，在「会话」中点击「从网页版同步布局」，可恢复屏幕、窗格、分屏比例、焦点与最大化状态。停止和已移除的会话保留占位。\n\n'
+            printf '在「工作台设置 → 工作台外观」中可切换桌面和网页工作台。网页外观包含分组会话树和随系统、浅色或深色配色。\n\n'
+            printf '![从网页版同步的屏幕与终端](https://github.com/%s/releases/download/%s/layout-preview.png)\n\n' "$GH_REPO" "$tag"
             printf '![跨主机任务队列](https://github.com/%s/releases/download/%s/tasks-preview.png)\n\n' "$GH_REPO" "$tag"
             printf '从 Preview 3 起，打开「工作台设置 → 检查更新 → 下载更新 → 安装并重启」可原位升级。更新采用官方发布的 EXE 及 SHA-256 校验。\n\n'
             printf 'Easy 工作区可填局域网 IP:端口、HTTPS 穿透域名或带路径前缀的地址。服务器和代理需接通 HTTP 与 WebSocket。\n\n'
@@ -84,9 +86,9 @@ jobs:
             printf '截图中的远程会话和 GPU 来自回归测试服务。\n'
           } > notes.md
           if ! gh release view "$tag" > /dev/null 2>&1; then
-            gh release create "$tag" "$ZIP" easy-vibe-desktop.exe hosts-preview.png preview.png tasks-preview.png --target "$GITHUB_SHA" --prerelease --latest=false --title "Easy Vibe Desktop $VERSION · Windows x64" --notes-file notes.md
+            gh release create "$tag" "$ZIP" easy-vibe-desktop.exe hosts-preview.png preview.png tasks-preview.png layout-preview.png --target "$GITHUB_SHA" --prerelease --latest=false --title "Easy Vibe Desktop $VERSION · Windows x64" --notes-file notes.md
           fi
-          for name in "$ZIP" easy-vibe-desktop.exe hosts-preview.png preview.png tasks-preview.png; do
+          for name in "$ZIP" easy-vibe-desktop.exe hosts-preview.png preview.png tasks-preview.png layout-preview.png; do
             curl --fail --location --silent --show-error --retry 7 --retry-all-errors "https://github.com/$GH_REPO/releases/download/$tag/$name" --output "public-$name"
             cmp "$name" "public-$name"
           done
