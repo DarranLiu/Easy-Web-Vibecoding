@@ -1,12 +1,19 @@
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from backend import gpu
 
 
 class ConcurrentGpuTests(unittest.TestCase):
+    def setUp(self):
+        pool = ThreadPoolExecutor(max_workers=8)
+        self.addCleanup(pool.shutdown)
+        pool_patch = patch.object(gpu, "_pool", pool)
+        pool_patch.start()
+        self.addCleanup(pool_patch.stop)
+
     def test_concurrent_snapshots_share_probes_but_hosts_run_in_parallel(self):
         hosts = [{"name": addr, "addr": addr} for addr in ("gpu-a", "gpu-b")]
         started = {h["addr"]: threading.Event() for h in hosts}
@@ -57,7 +64,7 @@ class ConcurrentGpuTests(unittest.TestCase):
             clock[0] += gpu.CACHE_TTL + 1
             return None, "unavailable"
 
-        with patch.dict(gpu._cache, clear=True), patch.object(gpu.time, "monotonic", side_effect=lambda: clock[0]), \
+        with patch.dict(gpu._cache, clear=True), patch.object(gpu, "time", Mock(wraps=gpu.time, monotonic=lambda: clock[0])), \
              patch.object(gpu, "_run", side_effect=slow_probe) as run:
             first = gpu.probe("slow")
             self.assertEqual(gpu.probe("slow"), first)
