@@ -125,10 +125,12 @@ for (const theme of ['dark', 'light']) {
     await fixture(page, theme);
     await page.evaluate(() => {
       for (const tab of state.tabs.slice(1)) attachTerminal(tab, makePane());
+    });
+    await page.waitForFunction(() => panes.length === 4 && panes.every(p => p.ws?.readyState === 1));
+    await page.evaluate(() => {
       window.originalTerms = panes.map(p => p.term);
       window.originalSockets = panes.map(p => p.ws);
     });
-    await page.waitForFunction(() => panes.every(p => p.ws.readyState === 1));
     await paint(page);
     await readable(page);
     await page.screenshot({ path: info.outputPath(`${theme}.png`) });
@@ -145,7 +147,7 @@ for (const theme of ['dark', 'light']) {
     await paint(page);
     await readable(page);
     await page.evaluate(() => { window.previousSocket = active.ws; active.ws.close(); });
-    await page.waitForFunction(() => active.ws !== window.previousSocket && active.ws.readyState === 1);
+    await page.waitForFunction(() => active?.ws?.readyState === 1 && active.ws !== window.previousSocket);
     await readable(page);
   });
 }
