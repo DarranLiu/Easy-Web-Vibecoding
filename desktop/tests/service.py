@@ -156,7 +156,7 @@ async def system(request):
 async def gpu(request):
     return web.json_response({"hosts": [
         {"addr":"local","name":"训练节点","ok":True,"gpus":[
-            {"index":0,"name":"RTX A6000","state":"busy","util":87,"mem_used":32768,"mem_total":49152,"mem_pct":66.7,"temp":63,"power":218,
+            {"index":0,"name":"RTX A6000","state":"busy","util":41 if (Path(sys.argv[1])/"gpu-recovered").exists() else 87,"mem_used":32768,"mem_total":49152,"mem_pct":66.7,"temp":63,"power":218,
              "procs":[{"user":"research","cmd":"python train.py","mem":32768}]},
             {"index":1,"name":"RTX A6000","state":"idle","util":0,"mem_used":512,"mem_total":49152,"mem_pct":1,"temp":32,"power":28,"procs":[]}]},
         {"addr":"offline","name":"备用节点","ok":False,"error":"采样超时"}]})
@@ -205,6 +205,12 @@ async def sizes(request):
 
 async def reverse_proxy(request):
     """Strip a deployment prefix and forward HTTP and WebSocket traffic."""
+    if request.path.endswith("/api/gpu"):
+        if (Path(sys.argv[1]) / "gpu-network-drop").exists():
+            request.transport.abort()
+            return web.Response(status=503)
+        if (Path(sys.argv[1]) / "gpu-forbidden").exists():
+            return web.json_response({"detail":"fixture permission denied"},status=403)
     if request.raw_path.startswith("/protected/"):
         return web.Response(status=401, headers={"WWW-Authenticate": 'Basic realm="test gateway"'})
     bootstrap = request.raw_path.startswith("/setup/easy/")

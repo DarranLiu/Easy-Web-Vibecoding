@@ -222,7 +222,7 @@ const workbench = (() => {
     systemDisk=null; diskStamp=""; systemMissing=false; systemStamp=gpuStamp=""; sampleHint=checking?"服务检测标签":"尚无采样"; metricPage(metricTab);
     const waiting=checking?"切换到主 SSH 标签或连接 Easy 工作区后可查看。":t||config?"读取中…":"连接后显示数据";
     for(const id of ["files","system-cards","gpu","disk-cards"])$(id).replaceChildren(empty(waiting));
-    panelState();
+    panelState(); if(!t?.s.deployment)renderGpu();
     if((t||config)&&!t?.s.deployment){void loadFiles(t?.lastDirectory ?? t?.s.cwd ?? (t?.s.native?"":config?.defaultDir || ""));void refresh();}
   }
   function metricPage(tab){
@@ -235,6 +235,7 @@ const workbench = (() => {
   for(const b of $("monitor-tabs").children)b.onclick=()=>{
     metricPage(b.dataset.metric);
     if(metricTab==="disk" && config && !targetNow())void loadDisks();
+    if(metricTab==="gpu" && config && !targetNow())void loadGpu();
   };
   const num=Number.isFinite, percent=v=>num(v)?v.toFixed(1)+"%":"—";
   function bytes(n){if(!num(n))return "—";const units=["B","KiB","MiB","GiB","TiB"];let i=0;
@@ -331,8 +332,8 @@ const workbench = (() => {
       }
     }
   }
-  function gpuSample(ok){
-    gpuStamp=ok?"GPU 最近获取 "+sampleTime():"GPU 获取失败";
+  function gpuSample(stamp){
+    gpuStamp=stamp;
     metricPage(metricTab);
   }
   function displaySample(d){
@@ -359,7 +360,7 @@ const workbench = (() => {
   }
   async function refresh(force=false){
     if(tabs.get(selected)?.s.deployment || (!targetNow()&&!config))return;const id=epoch;
-    if(!targetNow()){void loadGpu(force);void loadDisks(force);}
+    if(!targetNow()){if(metricTab!=="disk")void loadGpu(force);void loadDisks(force);}
     if(busy===id)return;busy=id;
     try{const data=await invoke("sample",{target:targetNow()});if(id===epoch)displaySample(data);}
     catch(e){if(id===epoch){

@@ -11,7 +11,7 @@ const tabs = new Map();
 let generation = 0, config = null, sessions = [], selected = null;
 let splitPair = null, layoutKind = "cols";
 let folder = "", parent = null, fileSeq = 0, previewSeq = 0;
-let gpuBusy = null, sessionsSeq = 0;
+let gpuBusy = null, gpuState = null, sessionsSeq = 0;
 const read = (resource, path = "", refresh = false) => invoke("read_resource", {resource, path, refresh});
 const status = message => { $("status").title = $("status").textContent = String(message); };
 const empty = message => make("p", "empty", message);
@@ -47,7 +47,7 @@ function clearWorkspace() {
   generation++;
   config = null; window.webLayouts?.reset();
   for (const tab of [...tabs.values()]) if (!tab.s.native) disposeTab(tab);
-  sessions = []; sessionsSeq++; gpuBusy = null;
+  sessions = []; sessionsSeq++; gpuBusy = null; gpuState = null;
   selected = tabs.has(selected) ? selected : [...tabs.keys()].at(-1) || null;
   workbench.context(tabs.get(selected),true);
   renderSessions(); renderTabs(); panelState();
@@ -421,17 +421,56 @@ function gpuHost(h, expanded) {
   }
   return host;
 }
+function gpuTime(timestamp) {
+  return new Date(timestamp).toLocaleTimeString("zh-CN",{hour12:false});
+}
+function renderGpu() {
+  const state=gpuState;
+  if(!config || targetNow() || state?.generation!==generation)return;
+  const panel=$("gpu");
+  const expanded=new Set([...panel.querySelectorAll("details[open]")].map(n=>n.dataset.key));
+  const nodes=[];
+  if(state.message){
+    const banner=make("p","gpu-notice",state.message);
+    banner.setAttribute("role","status"); nodes.push(banner);
+  }
+  for(const row of state.rows){
+    const host=gpuHost(row.data,expanded);
+    if(row.error)host.querySelector(".host-head").after(make("p","gpu-notice",row.error+" · 上次成功 "+gpuTime(row.at)));
+    nodes.push(host);
+  }
+  panel.replaceChildren(...(nodes.length?nodes:[empty("服务端尚未配置 GPU 主机。")]));
+  workbench.gpuSample(state.at ? (state.message?"GPU 上次成功 ":"GPU 最近获取 ")+gpuTime(state.at) : "GPU 尚无采样");
+}
 async function loadGpu(force = false) {
-  if (!config || targetNow() || gpuBusy === generation) return;
-  const seq = generation; gpuBusy = seq;
+  if (!config || targetNow() || gpuBusy===generation) return;
+  if(gpuState?.generation!==generation)gpuState={generation,rows:[],at:0,retryAt:0,failures:0,message:""};
+  const state=gpuState, seq=generation;
+  if(!force && Date.now()<state.retryAt)return;
+  gpuBusy=seq;
   try {
-    const data = await read("gpu","",force); if (seq !== generation || targetNow()) return;
-    const expanded = new Set([...$("gpu").querySelectorAll("details[open]")].map(d => d.dataset.key));
-    const hosts = (data.hosts || []).map(h => gpuHost(h,expanded));
-    $("gpu").replaceChildren(...(hosts.length?hosts:[empty("服务端尚未配置 GPU 主机。")]));
-    workbench.gpuSample(true);
-  } catch (e) { if (seq === generation && !targetNow()) { $("gpu").replaceChildren(empty(errorText(e))); workbench.gpuSample(false); } }
-  finally { if (gpuBusy === seq) gpuBusy = null; }
+    const data=await read("gpu","",force);
+    if(seq!==generation)return;
+    if(!Array.isArray(data?.hosts))throw Error("服务返回的 GPU 数据格式异常");
+    const prior=new Map(state.rows.map(row=>[row.data.addr || row.data.name,row]));
+    const at=Date.now();
+    state.rows=data.hosts.map(host=>{
+      const last=prior.get(host.addr || host.name);
+      if(!host.ok && last?.data.ok)return {...last,error:host.error || "主机采样失败"};
+      return {data:host,at,error:""};
+    });
+    Object.assign(state,{at,failures:0,retryAt:0,message:""});
+  } catch(e) {
+    if(seq!==generation)return;
+    const reason=errorText(e), denied=/\bHTTP (401|403)\b/.test(reason), missing=/\bHTTP 404\b/.test(reason);
+    if(denied || missing){state.rows=[];state.at=0;}
+    state.failures++;
+    const delay=denied || missing ? 60 : Math.min(30,5*2**Math.min(state.failures-1,3));
+    state.retryAt=Date.now()+delay*1000;
+    state.message=denied?"GPU 访问被拒绝，请检查登录状态或访问权限。":missing?"此服务未提供 GPU 接口。":
+      reason+"。"+(state.at?"显示上次结果，":"")+delay+" 秒后自动重试。";
+  } finally { if(gpuBusy===seq)gpuBusy=null; }
+  renderGpu();
 }
 for (const b of document.querySelectorAll("[data-close]")) b.onclick = () => b.closest("dialog").close();
 action("connection-button",() => config ? disconnect() : loginDialog());

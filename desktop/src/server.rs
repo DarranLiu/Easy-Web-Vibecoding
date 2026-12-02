@@ -142,13 +142,19 @@ pub fn normalize_address(address: String) -> Result<String> {
 }
 
 async fn response(request: RequestBuilder) -> Result<Value> {
-    let reply = request.send().await.map_err(|e| format!("连接失败：{}", e.without_url()))?;
+    let reply = request.send().await.map_err(|error| {
+        if error.is_timeout() { "服务请求超时".to_owned() }
+        else if error.is_connect() { "无法连接到服务，请检查主机或隧道连接".to_owned() }
+        else { "请求未完成，连接可能已中断".to_owned() }
+    })?;
     let status = reply.status();
     if !status.is_success() {
         let detail = reply.json::<Value>().await.ok().and_then(|v| v["detail"].as_str().map(str::to_owned));
         return Err(format!("HTTP {} · {}", status.as_u16(), detail.as_deref().unwrap_or("服务请求失败")));
     }
-    reply.json().await.map_err(|_| "服务没有返回预期的 JSON 数据。".into())
+    reply.json().await.map_err(|error| if error.is_timeout() { "读取服务响应超时".into() }
+        else if error.is_body() { "读取服务响应时连接中断".into() }
+        else { "服务没有返回预期的 JSON 数据。".into() })
 }
 
 impl Server {

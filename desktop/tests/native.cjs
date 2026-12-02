@@ -141,6 +141,15 @@ async function run() {
     await js("document.querySelector('#gpu details[data-key]').open=true");
     await click("gpu-refresh");
     await wait("gpuBusy===null && document.querySelector('#gpu details[data-key]').open","GPU refresh preserves expanded processes");
+    const drop=path.join(profile,"gpu-network-drop"), forbidden=path.join(profile,"gpu-forbidden");
+    await fs.writeFile(drop,"1");await click("gpu-refresh");
+    await wait("document.querySelector('#gpu .gpu-notice')?.innerText.includes('自动重试') && $('sample').innerText.includes('上次成功') && $('gpu').innerText.includes('87%') && document.querySelector('#gpu details[open]')","transport failure retains and marks last GPU readings and expanded processes");
+    await fs.writeFile(path.join(profile,"gpu-recovered"),"1");await fs.unlink(drop);
+    await wait("!document.querySelector('#gpu .gpu-notice') && $('gpu').innerText.includes('41%') && $('sample').innerText.includes('最近获取')","polling recovers with a new sample without reconnecting the terminal");
+    await fs.writeFile(forbidden,"1");await click("gpu-refresh");
+    await wait("document.querySelector('#gpu .gpu-notice')?.innerText.includes('访问被拒绝') && !document.querySelector('.gpu-card')","denied access clears cached GPU data");
+    await fs.unlink(forbidden);await click("gpu-refresh");
+    await wait("$('gpu').innerText.includes('41%') && document.querySelector('.gpu-card') && !document.querySelector('#gpu .gpu-notice')","manual retry bypasses backoff");
     const png=await cdp.call("Page.captureScreenshot",{format:"png"});
     await fs.writeFile(path.resolve(__dirname,"../preview.png"),Buffer.from(png.data,"base64"));
     await wait("document.querySelector('#desk [data-web-layout]').textContent.includes('同步网页布局')","toolbar offers same-key layout");
