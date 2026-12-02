@@ -115,7 +115,7 @@ pub async fn terminal(target: Target, sftp: bool, deployment: Option<Deployment>
         c
     };
     if let Some(home) = env::var_os("USERPROFILE") { command.cwd(home); }
-    let (mut guard, master, mut writer, mut reader) = tokio::task::spawn_blocking(move || -> Result<_> {
+    let (mut guard, master, writer, mut reader) = tokio::task::spawn_blocking(move || -> Result<_> {
         let pair = native_pty_system().openpty(PtySize::default()).map_err(|e|e.to_string())?;
         let mut guard = Running(pair.slave.spawn_command(command).map_err(|e|e.to_string())?);
         let reader = pair.master.try_clone_reader().map_err(|e|e.to_string())?;
@@ -132,8 +132,20 @@ pub async fn terminal(target: Target, sftp: bool, deployment: Option<Deployment>
     });
     output.send(Output::Ready).map_err(|e|e.to_string())?;
     let mut painting = false;
+    let mut console = Some((master, writer));
+    let mut child_status = tokio::time::interval(std::time::Duration::from_millis(250));
+    child_status.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tokio::select! {
+            _ = child_status.tick(), if console.is_some() => {
+                if guard.0.try_wait().map_err(|e|e.to_string())?.is_some() {
+                    // ConPTY keeps its output pipe open until the master closes. Close
+                    // it off the async thread while the reader drains the final frame.
+                    if let Some(handles) = console.take() {
+                        tokio::task::spawn_blocking(move || drop(handles));
+                    }
+                }
+            }
             chunk = chunks.recv(), if !painting => match chunk {
                 Some(chunk) => {output.send(Output::Bytes(STANDARD.encode(chunk))).map_err(|e|e.to_string())?; painting = true;}
                 None => {let _ = guard.0.try_wait(); return Ok(());}
@@ -141,8 +153,16 @@ pub async fn terminal(target: Target, sftp: bool, deployment: Option<Deployment>
             cmd = input.recv() => match cmd {
                 None => return Ok(()),
                 Some(Input::Painted) => painting = false,
-                Some(Input::Input{data}) => {writer.write_all(data.as_bytes()).and_then(|_| writer.flush()).map_err(|e|e.to_string())?;}
-                Some(Input::Resize{cols,rows}) => master.resize(PtySize{cols:cols.max(2),rows:rows.max(2),..PtySize::default()}).map_err(|e|e.to_string())?,
+                Some(Input::Input{data}) => {
+                    if let Some((_, writer)) = console.as_mut() {
+                        writer.write_all(data.as_bytes()).and_then(|_| writer.flush()).map_err(|e|e.to_string())?;
+                    }
+                }
+                Some(Input::Resize{cols,rows}) => {
+                    if let Some((master, _)) = console.as_ref() {
+                        master.resize(PtySize{cols:cols.max(2),rows:rows.max(2),..PtySize::default()}).map_err(|e|e.to_string())?;
+                    }
+                }
                 Some(Input::Scroll{..}) => {}
             }
         }
