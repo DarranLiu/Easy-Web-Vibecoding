@@ -72,6 +72,9 @@ jobs:
           digest=$(sha256sum easy-vibe-desktop.exe | cut -d' ' -f1)
           {
             printf 'Windows x64 便携工作台。首次使用或从 Preview 1 / 2 升级，请下载 ZIP，解压后运行 easy-vibe-desktop.exe。\n\n'
+            printf '主机首页和终端标签栏均可进入网页布局。同一服务和访问 Key 已绑定布局时可直接同步，其余情况可点开查看原因。\n\n'
+            printf 'Easy 部署先核对入口和 SSH 源站。发现运行中或已安装的服务时保留原服务。确认缺少服务后，点击确认部署，客户端会再次检测后请求 sudo。\n\n'
+            printf '底部「客户端更新」可从已打开的终端进入。下载期间可继续操作；重启后可重新登录并接回 Easy 会话，本机和直接 SSH 连接会断开。\n\n'
             printf '用与网页版相同的访问 Key 登录同一 Easy 服务，在「会话」中点击「从网页版同步布局」，可恢复屏幕、窗格、分屏比例、焦点与最大化状态。停止和已移除的会话保留占位。\n\n'
             printf '在「工作台设置 → 工作台外观」中可切换桌面和网页工作台。网页外观包含分组会话树和随系统、浅色或深色配色。\n\n'
             printf '![从网页版同步的屏幕与终端](https://github.com/%s/releases/download/%s/layout-preview.png)\n\n' "$GH_REPO" "$tag"
@@ -176,5 +179,7 @@ jobs:
           curl --fail --silent --show-error --location --retry 5 "https://github.com/$GH_REPO/releases/download/$tag/easy-vibe-desktop.exe" -o target/release/easy-vibe-desktop.exe
           echo "$digest  target/release/easy-vibe-desktop.exe" | sha256sum --check
           echo "EV_UPDATE_BASELINE_VERSION=$BASELINE" >> "$GITHUB_ENV"
-      - name: Check, download, install, restart and verify the official EXE
+      - name: Prepare the live Easy terminal fixture
+        run: python -m pip install aiohttp==3.13.3
+      - name: Upgrade with an open Easy terminal and reconnect after restart
         run: node tests/update.cjs official $env:TARGET_VERSION $env:EXPECTED_EXE

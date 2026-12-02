@@ -1,7 +1,7 @@
 {
-  "version": "0.1.0-preview.6",
-  "upgrade_from": "0.1.0-preview.5",
-  "commit": "2d733bacc73cbf47c0f8136780dd51dc6bc8e094",
-  "run": 46805592846,
-  "zip_sha256": "36ba16fa001493964e27b648301efb00ea5ae994264345b0a5ffe93ef9e9bcbc"
+  "version": "0.1.0-preview.7",
+  "upgrade_from": "0.1.0-preview.6",
+  "commit": "956d80576c02dc09007a05351ac0f6f8f3e3b796",
+  "run": 46819045047,
+  "zip_sha256": "58738964240c8d67b604333bfb866e07c1b3d56d5cd2824f3bd3a3b55ec50765"
 }
