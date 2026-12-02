@@ -17,7 +17,7 @@ jobs:
       version: ${{ steps.publish.outputs.version }}
       commit: ${{ steps.publish.outputs.commit }}
       exe_digest: ${{ steps.publish.outputs.exe_digest }}
-      previous: ${{ steps.publish.outputs.previous }}
+      baselines: ${{ steps.publish.outputs.baselines }}
     env:
       GH_REPO: ${{ github.repository }}
       GH_TOKEN: ${{ github.token }}
@@ -34,8 +34,13 @@ jobs:
           fields = {"VERSION": (m["version"], r"[0-9]+\.[0-9]+\.[0-9]+-preview\.[0-9]+"),
                     "BUILD_SHA": (m["commit"], r"[0-9a-f]{40}"), "RUN": (str(m["run"]), r"[0-9]+"),
                     "EXPECTED": (m["zip_sha256"], r"[0-9a-f]{64}")}
-          if m.get("upgrade_from"):
-              fields["PREVIOUS"] = (m["upgrade_from"], r"[0-9]+\.[0-9]+\.[0-9]+-preview\.[0-9]+")
+          sources = m.get("upgrade_from", [])
+          if isinstance(sources, str):
+              sources = [sources] if sources else []
+          if not isinstance(sources, list) or any(not isinstance(v,str) or not re.fullmatch(fields["VERSION"][1],v) for v in sources):
+              raise ValueError("upgrade_from")
+          with open(os.environ["GITHUB_ENV"], "a") as out:
+              print("BASELINES=" + json.dumps(list(dict.fromkeys(sources)) or [""]), file=out)
           with open(os.environ["GITHUB_ENV"], "a") as out:
               for key, (val, pattern) in fields.items():
                   if not re.fullmatch(pattern, val):
@@ -62,7 +67,7 @@ jobs:
           gh api "repos/$GH_REPO/actions/artifacts/$pics/zip" > screens.zip
           sum=$(jq -er '.artifacts[] | select(.name=="Desktop-preview") | .digest | sub("^sha256:";"")' artifacts.json)
           echo "$sum  screens.zip" | sha256sum --check
-          unzip -j screens.zip preview.png hosts-preview.png tasks-preview.png layout-preview.png
+          unzip -j screens.zip preview.png hosts-preview.png tasks-preview.png layout-preview.png workspace-preview.png
       - name: Publish portable ZIP and update EXE
         id: publish
         run: |
@@ -71,29 +76,18 @@ jobs:
           ZIP=Easy-Vibe-Desktop-Windows-x64.zip
           digest=$(sha256sum easy-vibe-desktop.exe | cut -d' ' -f1)
           {
-            printf 'Windows x64 便携工作台。首次使用或从 Preview 1 / 2 升级，请下载 ZIP，解压后运行 easy-vibe-desktop.exe。\n\n'
-            printf '终端默认字号 12 px，可在工具栏直接缩放。四分屏按实际正文区域计算行列，同一几何尺寸只通知服务端一次，已同步窗格在画面顶部只保留屏幕导航和独立标签。\n\n'
-            printf 'SSH 源站已存在 Easy 服务时可从检测标签直接进入登录，粘贴浏览器中的真实入口，支持带布局参数的地址和转发路径。\n\n'
-            printf '主机首页和终端标签栏均可进入网页布局。同一服务和访问 Key 已绑定布局时可直接同步，其余情况可点开查看原因。\n\n'
-            printf 'Easy 部署先核对入口和 SSH 源站。发现运行中或已安装的服务时保留原服务。确认缺少服务后，点击确认部署，客户端会再次检测后请求 sudo。\n\n'
-            printf '底部「客户端更新」可从已打开的终端进入。下载期间可继续操作；重启后可重新登录并接回 Easy 会话，本机和直接 SSH 连接会断开。\n\n'
-            printf '用与网页版相同的访问 Key 登录同一 Easy 服务，在「会话」中点击「从网页版同步布局」，可恢复屏幕、窗格、分屏比例、焦点与最大化状态。停止和已移除的会话保留占位。\n\n'
-            printf '在「工作台设置 → 工作台外观」中可切换桌面和网页工作台。网页外观包含分组会话树和随系统、浅色或深色配色。\n\n'
-            printf '![从网页版同步的屏幕与终端](https://github.com/%s/releases/download/%s/layout-preview.png)\n\n' "$GH_REPO" "$tag"
-            printf '![跨主机任务队列](https://github.com/%s/releases/download/%s/tasks-preview.png)\n\n' "$GH_REPO" "$tag"
-            printf '从 Preview 3 起，打开「工作台设置 → 检查更新 → 下载更新 → 安装并重启」可原位升级。更新采用官方发布的 EXE 及 SHA-256 校验。\n\n'
-            printf 'Easy 工作区可填局域网 IP:端口、HTTPS 穿透域名或带路径前缀的地址。服务器和代理需接通 HTTP 与 WebSocket。\n\n'
-            printf '连接时先验证 Easy 服务。缺少服务时可在指定的 Debian/Ubuntu SSH 主机上交互授权 sudo，自动安装为普通用户服务。已有服务、错误令牌、其他程序占用端口会分别处理。\n\n'
-            printf '包含主机资产库、本机 PowerShell、SSH/SFTP、Agent/tmux 会话、三栏分屏、下置文件区和右侧多机 GPU 监控。\n\n'
-            printf '[Windows 构建与实机回归](https://github.com/%s/actions/runs/%s) · ZIP SHA-256 `%s`\n\n' "$GH_REPO" "$RUN" "$EXPECTED"
-            printf '![主机库](https://github.com/%s/releases/download/%s/hosts-preview.png)\n\n' "$GH_REPO" "$tag"
-            printf '![终端与 GPU](https://github.com/%s/releases/download/%s/preview.png)\n\n' "$GH_REPO" "$tag"
-            printf '截图中的远程会话和 GPU 来自回归测试服务。\n'
+            printf 'Windows x64 便携版。打开客户端底部「客户端更新」，下载后选择「安装并重启」。首次安装可下载 ZIP，解压后运行 easy-vibe-desktop.exe。\n\n'
+            printf '### 此版修复\n\n'
+            printf '%s\n' '- 桌面标签保留可读宽度。多标签可横向滚动，也可从下拉列表按完整名称切换；网页屏幕保留当前焦点和滚动位置。' '- 文件数量移至面板标题，文件工具并排或换行。较小的历史高度也能显示文件列表，长路径优先保留目录末尾。' '- 概览在旧服务缺少系统接口时展示已有的 GPU 数据。存储与 GPU 各自显示采样状态，后台 SSH 检测结果归属原标签。' '- 三窗和四窗随视口重新计算终端尺寸，工具栏可调字号，支持桌面及网页版外观。'
+            printf '\nEasy 远端会话可在更新重启后重新登录接回。本机 PowerShell 和直接 SSH 终端会随客户端退出。\n\n'
+            printf '[构建与 Windows 窗口回归](https://github.com/%s/actions/runs/%s) · ZIP SHA-256 `%s`\n\n' "$GH_REPO" "$RUN" "$EXPECTED"
+            printf '![三窗、文件与 GPU 概览（测试数据）](https://github.com/%s/releases/download/%s/workspace-preview.png)\n\n' "$GH_REPO" "$tag"
+            printf '[网页版四窗布局](https://github.com/%s/releases/download/%s/layout-preview.png) · [主机库](https://github.com/%s/releases/download/%s/hosts-preview.png) · [任务队列](https://github.com/%s/releases/download/%s/tasks-preview.png)\n' "$GH_REPO" "$tag" "$GH_REPO" "$tag" "$GH_REPO" "$tag"
           } > notes.md
           if ! gh release view "$tag" > /dev/null 2>&1; then
-            gh release create "$tag" "$ZIP" easy-vibe-desktop.exe hosts-preview.png preview.png tasks-preview.png layout-preview.png --target "$GITHUB_SHA" --prerelease --latest=false --title "Easy Vibe Desktop $VERSION · Windows x64" --notes-file notes.md
+            gh release create "$tag" "$ZIP" easy-vibe-desktop.exe hosts-preview.png preview.png tasks-preview.png layout-preview.png workspace-preview.png --target "$GITHUB_SHA" --prerelease --latest=false --title "Easy Vibe Desktop $VERSION · Windows x64" --notes-file notes.md
           fi
-          for name in "$ZIP" easy-vibe-desktop.exe hosts-preview.png preview.png tasks-preview.png layout-preview.png; do
+          for name in "$ZIP" easy-vibe-desktop.exe hosts-preview.png preview.png tasks-preview.png layout-preview.png workspace-preview.png; do
             curl --fail --location --silent --show-error --retry 7 --retry-all-errors "https://github.com/$GH_REPO/releases/download/$tag/$name" --output "public-$name"
             cmp "$name" "public-$name"
           done
@@ -108,10 +102,14 @@ jobs:
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "commit=$BUILD_SHA" >> "$GITHUB_OUTPUT"
           echo "exe_digest=$digest" >> "$GITHUB_OUTPUT"
-          echo "previous=${PREVIOUS:-}" >> "$GITHUB_OUTPUT"
+          echo "baselines=$BASELINES" >> "$GITHUB_OUTPUT"
 
   live-update:
     needs: publish
+    strategy:
+      fail-fast: false
+      matrix:
+        baseline: ${{ fromJSON(needs.publish.outputs.baselines) }}
     runs-on: windows-2022
     timeout-minutes: 35
     permissions:
@@ -128,7 +126,7 @@ jobs:
           ref: ${{ needs.publish.outputs.commit }}
           persist-credentials: false
       - uses: actions/cache/restore@v4
-        if: needs.publish.outputs.previous == ''
+        if: matrix.baseline == ''
         with:
           path: |
             ~/.cargo/registry
@@ -142,7 +140,7 @@ jobs:
         with:
           node-version: '22'
       - name: Compile an updater-enabled older version in the disposable test checkout
-        if: needs.publish.outputs.previous == ''
+        if: matrix.baseline == ''
         shell: bash
         run: |
           python - <<'PY'
@@ -166,10 +164,10 @@ jobs:
           PY
           cargo build --release --locked
       - name: Download the actual previously shipped executable
-        if: needs.publish.outputs.previous != ''
+        if: matrix.baseline != ''
         env:
           GH_TOKEN: ${{ github.token }}
-          BASELINE: ${{ needs.publish.outputs.previous }}
+          BASELINE: ${{ matrix.baseline }}
           GH_REPO: ${{ github.repository }}
         shell: bash
         run: |
