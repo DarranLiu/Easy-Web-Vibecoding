@@ -55,7 +55,7 @@ window.webLayouts = (() => {
   function reset() {
     request++; offer = null; screens = []; screen = null; previous = null; groups = [];
     busy = false; message = ""; treeSignature = "";
-    $("web-tree-search").value = ""; $("web-screens").replaceChildren();
+    $("web-tree-search").value = ""; delete $("web-screens").dataset.signature; $("web-screens").replaceChildren();
     $("web-tree-list").replaceChildren(); $("web-screen-bar").hidden = true;
     clearGrid(); controls();
   }
@@ -184,16 +184,22 @@ window.webLayouts = (() => {
     }
   }
   function screenButtons() {
-    const strip = $("web-screens"); strip.replaceChildren();
+    const strip = $("web-screens");
+    const signature = JSON.stringify([theme,screen?.id,screens.map(s=>[s.id,s.name,s.panes.length])]);
+    $("web-unmaximize").hidden = !screen || screen.maximized === null;
+    if (signature === strip.dataset.signature) return;
+    const prior = strip.scrollLeft;
+    strip.dataset.signature = signature; strip.replaceChildren();
     $("web-screen-bar").hidden = !screens.length && theme !== "web";
     function tab(name,active,go,count) {
-      const b = make("button","",name); b.type = "button"; b.setAttribute("role","tab"); b.setAttribute("aria-selected",String(active));
+      const b = make("button"); b.append(make("span","screen-name",name)); b.title=name; b.type = "button"; b.setAttribute("role","tab"); b.setAttribute("aria-selected",String(active));
       if (count !== undefined) b.append(make("small","",String(count)));
       b.onclick = go; strip.append(b);
     }
     tab("桌面标签",!screen,freeTabs);
-    for (const item of screens) tab(item.name,screen === item,() => activate(item),item.panes.length);
-    $("web-unmaximize").hidden = !screen || screen.maximized === null;
+    for (const item of screens) tab(item.name,screen === item,() => activate(screens.find(s=>s.id===item.id)),item.panes.length);
+    strip.scrollLeft=prior;
+    strip.querySelector('[aria-selected="true"]')?.scrollIntoView({block:"nearest",inline:"nearest"});
   }
   function tree() {
     if (theme !== "web") return;

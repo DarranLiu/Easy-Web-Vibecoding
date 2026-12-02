@@ -17,6 +17,7 @@ const workbench = (() => {
   ];
   let hosts=stored("hosts",initial), activeHost=hosts[0]?.id, filter="all", editing=null, waitingProfile=null;
   let grid=stored("host-grid",false), sortAsc=true, metricTab="overview", contextKey=null, epoch=0, busy=null;
+  let systemMissing=false, systemStamp="", gpuStamp="", sampleHint="尚无采样";
   let lastSample=null, history={}, pathHistory=[], backNavigation=false, directoryReady=false, currentScreen="hosts";
   let visibleFiles=stored("files-open",true), visibleMonitor=stored("monitor-open",true);
   let fileHeight=stored("file-height",38), monitorWidth=stored("monitor-width",28), editOp=null;
@@ -205,11 +206,18 @@ const workbench = (() => {
     for(const id of ["preview-dialog","name-dialog"])if($(id).open)$(id).close();
     $("folder").textContent="";$("folder").dataset.loaded="no";$("term-path").textContent="";$("file-filter").value="";$("up").disabled=true;
     $("file-count").textContent="";fileButtons();
-    $("server-label").textContent=t?.s.profile?.name || (config ? "Easy 工作区" : "尚未连接");
-    $("server-dot").classList.toggle("live",!!(t||config));$("metric-host").textContent=t?.s.profile?.name || "当前主机";
+    const endpoint = $("server-label").dataset.address;
+    let host = "";
+    if (config && endpoint) { try { host = new URL(endpoint).host; } catch {} }
+    const caption = t ? sessionCaption(t.s) : host || "尚未连接";
+    $("server-label").title = $("server-label").textContent = caption;
+    $("term-path").textContent=shortPath(t?.s.cwd || ""); $("term-path").title=t?.s.cwd || "";
+    $("metric-host").textContent=t?.s.profile?.name || host || "当前主机";
+    $("metric-host").title=$("metric-host").textContent;
+    status(t?.note || (config ? "已连接 · "+host : "尚未连接"));
     $("metric-os").textContent=t?.s.profile?protocol(t.s.profile):config?"Easy 工作区":"等待连接";
     const checking=!!t?.s.deployment;
-    $("sample").textContent=checking?"服务检测标签":"尚无采样";
+    systemMissing=false; systemStamp=gpuStamp=""; sampleHint=checking?"服务检测标签":"尚无采样"; metricPage(metricTab);
     const waiting=checking?"切换到主 SSH 标签或连接 Easy 工作区后可查看。":t||config?"读取中…":"连接后显示数据";
     for(const id of ["files","system-cards","gpu","disk-cards"])$(id).replaceChildren(empty(waiting));
     panelState();
@@ -217,7 +225,9 @@ const workbench = (() => {
   }
   function metricPage(tab){
     metricTab=tab;for(const b of $("monitor-tabs").children)b.classList.toggle("active",b.dataset.metric===tab);
-    $("system-cards").hidden=tab!=="overview";$("gpu").hidden=tab!=="gpu";$("disk-cards").hidden=tab!=="disk";
+    const showFallback=tab==="overview" && systemMissing;
+    $("system-cards").hidden=tab!=="overview"; $("gpu").hidden=tab!=="gpu" && !showFallback; $("disk-cards").hidden=tab!=="disk";
+    $("sample").textContent=(tab==="gpu" || showFallback ? gpuStamp : systemStamp) || sampleHint;
   }
   for(const b of $("monitor-tabs").children)b.onclick=()=>metricPage(b.dataset.metric);
   const num=Number.isFinite, percent=v=>num(v)?v.toFixed(1)+"%":"—";
@@ -237,12 +247,19 @@ const workbench = (() => {
       const c=make("canvas");node.append(c);chart(c,points,color);}
     return node;
   }
+  const sampleTime=()=>new Date().toLocaleTimeString("zh-CN",{hour12:false});
+  function gpuSample(ok){
+    gpuStamp=ok?"GPU 最近获取 "+sampleTime():"GPU 获取失败";
+    metricPage(metricTab);
+  }
   function displaySample(d){
+    systemMissing=false;
     const dt=lastSample?d.time-lastSample.time:0, ticks=lastSample?d.cpu_ticks-lastSample.cpu_ticks:0;
     const cpu=num(d.cpu)?d.cpu:(ticks>0?Math.min(100,Math.max(0,(1-(d.idle_ticks-lastSample.idle_ticks)/ticks)*100)):null);
     const mem=d.memory_total>0&&num(d.memory_available)?100*(1-d.memory_available/d.memory_total):null;
     const rate=k=>dt>0&&num(d[k])&&num(lastSample?.[k])&&d[k]>=lastSample[k]?(d[k]-lastSample[k])/dt:null;
     const rx=rate("rx"),tx=rate("tx");$("metric-host").textContent=d.host || $("server-label").textContent;
+    $("metric-host").title=$("metric-host").textContent;
     $("metric-os").textContent=[d.os,d.cores?d.cores+" 个逻辑核心":""].filter(Boolean).join(" · ");
     $("system-cards").replaceChildren(card("CPU",percent(cpu),num(cpu)?"利用率":"等待相邻两次采样","cpu",cpu,"#66a5ef"),
       card("内存",percent(mem),bytes(num(mem)?d.memory_total-d.memory_available:null)+" / "+bytes(d.memory_total),"memory",mem,"#a095de"),
@@ -254,15 +271,22 @@ const workbench = (() => {
       const expanded=new Set([...$("gpu").querySelectorAll("details[open]")].map(n=>n.dataset.key));
       $("gpu").replaceChildren(...(d.gpu?.hosts?.map(h=>gpuHost(h,expanded)) || [empty("主机尚未提供 GPU 指标。")]));
     }
-    $("sample").textContent="最近采样 "+new Date().toLocaleTimeString("zh-CN",{hour12:false});lastSample=d;
+    systemStamp="最近采样 "+sampleTime(); if(targetNow())gpuStamp=systemStamp;
+    metricPage(metricTab); lastSample=d;
   }
   async function refresh(force=false){
     if(tabs.get(selected)?.s.deployment || (!targetNow()&&!config))return;const id=epoch;
     if(!targetNow())void loadGpu(force);
     if(busy===id)return;busy=id;
     try{const data=await invoke("sample",{target:targetNow()});if(id===epoch)displaySample(data);}
-    catch(e){if(id===epoch){const msg=errorText(e);$("system-cards").replaceChildren(empty(msg.includes("404")?"此服务尚未提供系统指标，GPU 可在单独页签查看。":msg));
-      $("disk-cards").replaceChildren(empty(msg));if(targetNow())$("gpu").replaceChildren(empty(msg));}}
+    catch(e){if(id===epoch){
+      const msg=errorText(e); systemMissing=!targetNow() && /\b404\b/.test(msg);
+      systemStamp=systemMissing?"服务未提供系统采样":"系统采样失败";
+      $("system-cards").replaceChildren(make("p",systemMissing?"capability-note":"error",systemMissing?"此服务仅提供 GPU 监控":msg));
+      $("disk-cards").replaceChildren(empty(systemMissing?"此服务未提供磁盘指标。":msg));
+      if(targetNow()){$("gpu").replaceChildren(empty(msg));gpuStamp="GPU 获取失败";}
+      metricPage(metricTab);
+    }}
     finally{if(busy===id)busy=null;}
   }
   setInterval(()=>{if(currentScreen==="desk"&&!document.hidden&&visibleMonitor)void refresh();},5000);
@@ -327,5 +351,5 @@ const workbench = (() => {
     void invoke("window_action",{op:e.detail===2?"max":"drag"}).catch(status);}};
   for(const node of document.querySelectorAll("[data-symbol]"))node.replaceWith(icon(node.dataset.symbol));
   docks();metricPage(metricTab);page("hosts");fileButtons();
-  return {easyProfiles:()=>hosts.filter(h=>h.kind==="easy"),page,connected,context,sessionPicker,nativeTab,rememberEasyEndpoint,sshProfiles:()=>hosts.filter(h=>h.kind==="ssh"),icon,fontSize,refresh,recordFolder,fileFailure,fileButtons};
+  return {easyProfiles:()=>hosts.filter(h=>h.kind==="easy"),page,connected,context,sessionPicker,nativeTab,rememberEasyEndpoint,sshProfiles:()=>hosts.filter(h=>h.kind==="ssh"),icon,fontSize,refresh,gpuSample,recordFolder,fileFailure,fileButtons};
 })();

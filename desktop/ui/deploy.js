@@ -122,7 +122,7 @@ const desktopDeploy = (() => {
       if(!tabs.has(t.s.id))return;
       try{const res=await probe(d.address);
         if(["auth","present"].includes(res.state)){
-          if(selected!==t.s.id||document.querySelector("dialog[open]")){status("服务已就绪 · "+d.address);return;}
+          if(selected!==t.s.id || document.querySelector("dialog[open]")){t.note="服务已就绪 · "+d.address;if(selected===t.s.id)status(t.note);return;}
           openLogin(d.address,token,t.s.profile);
           if(token)$("login-form").requestSubmit();else $("login-error").textContent="已保留原服务，请使用已有令牌登录。";
           return;

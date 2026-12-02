@@ -13,7 +13,7 @@ let splitPair = null, layoutKind = "cols";
 let folder = "", parent = null, fileSeq = 0, previewSeq = 0;
 let gpuBusy = null, sessionsSeq = 0;
 const read = (resource, path = "", refresh = false) => invoke("read_resource", {resource, path, refresh});
-const status = message => { $("status").textContent = String(message); };
+const status = message => { $("status").title = $("status").textContent = String(message); };
 const empty = message => make("p", "empty", message);
 const errorText = error => String(error?.message || error);
 const liveName = s => s.name || s.title || s.id;
@@ -131,13 +131,44 @@ function sessionCaption(session) {
   const index = peers.indexOf(session.id);
   return peers.length > 1 && index >= 0 ? name + " · " + (index + 1) : name;
 }
+let lastVisibleTab = null;
+function measureTabOverflow() {
+  const list = $("tabs");
+  if (!list.clientWidth) return;
+  $("tabs-overflow").hidden = list.scrollWidth <= list.clientWidth + 1;
+}
+new ResizeObserver(measureTabOverflow).observe($("tabs"));
+$("tabs").addEventListener("wheel", e => {
+  const list = e.currentTarget;
+  if (e.ctrlKey || e.shiftKey || !e.deltaY || list.scrollWidth <= list.clientWidth) return;
+  list.scrollLeft += e.deltaY * (e.deltaMode === 1 ? 18 : 1);
+  e.preventDefault();
+},{passive:false});
+action("tabs-overflow", () => {
+  const buttons = [...$("tabs").querySelectorAll(".tab")].map(node => {
+    const t = tabs.get(node.dataset.sid), b = make("button","",sessionCaption(t.s));
+    b.setAttribute("aria-current",String(selected === t.s.id));
+    b.onclick = () => { $("tab-list-dialog").close(); selectTab(t); };
+    return b;
+  });
+  $("tab-list-items").replaceChildren(...buttons); show("tab-list-dialog");
+});
 function renderTabs() {
-  const list = $("tabs"); list.replaceChildren();
-  if (!tabs.size) list.append(make("span","placeholder-tab","终端工作区"));
+  const list = $("tabs");
+  const remaining = new Map([...list.querySelectorAll(".tab")].map(node=>[node.dataset.sid,node]));
+  list.querySelector(".placeholder-tab")?.remove();
+  const updateLabel = (t,box) => {
+    box.classList.toggle("active",selected === t.s.id);
+    box.querySelector(".dot").classList.toggle("live",t.ready);
+    const title = box.querySelector(".tab-title"), caption = sessionCaption(t.s);
+    title.textContent = caption; title.title = [caption,t.note].filter(Boolean).join("\n");
+    title.setAttribute("aria-current",String(selected === t.s.id));
+  };
   for (const t of tabs.values()) {
     if (!t.s.native && window.webLayouts?.ownsTab(t.s.id)) continue;
-    const box = make("div","tab" + (selected === t.s.id ? " active":""));
-    const name = make("button","tab-title",sessionCaption(t.s)); name.title = t.note;
+    const existing = remaining.get(t.s.id);
+    if (existing) { updateLabel(t,existing); remaining.delete(t.s.id); continue; }
+    const box = make("div","tab"), name = make("button","tab-title");
     name.onclick = () => selectTab(t);
     const close = make("button","icon","×"); close.title = t.s.native ? "关闭终端" : "分离会话"; close.setAttribute("aria-label","分离 " + liveName(t.s));
     close.onclick = () => {
@@ -153,8 +184,15 @@ function renderTabs() {
       renderSessions(); renderTabs();
     };
     box.dataset.sid = t.s.id;
-    box.append(make("i","dot"+(t.ready?" live":"")),name,close); list.append(box);
+    box.append(make("i","dot"),name,close); updateLabel(t,box); list.append(box);
   }
+  for (const node of remaining.values()) node.remove();
+  if (!list.children.length) list.append(make("span","placeholder-tab",window.webLayouts?.active() ? "网页分屏" : "终端工作区"));
+  const active = list.querySelector(".tab.active");
+  if (active && lastVisibleTab !== active.dataset.sid) active.scrollIntoView({block:"nearest",inline:"nearest"});
+  lastVisibleTab = active?.dataset.sid;
+  measureTabOverflow();
+  for (const id of ["server-dot","footer-dot"]) $(id).classList.toggle("live",selected ? !!tabs.get(selected)?.ready : !!config);
   $("terminal-host").hidden = !tabs.size; $("welcome").hidden = !!tabs.size;
   $("terminal-host").classList.toggle("split", !!splitPair);
   $("split").disabled = $("split-rows").disabled = tabs.size < 2;
@@ -266,7 +304,7 @@ function openTab(s, background = false) {
   if (tabs.has(s.id)) { if (!background) selectTab(tabs.get(s.id)); return; }
   const surface = make("div","surface");
   $("terminal-host").hidden = false; $("terminal-host").append(surface);
-  const term = new Terminal({cursorBlink:true, scrollback:5000, rescaleOverlappingGlyphs:true, letterSpacing:0, fontSize:workbench.fontSize(), fontFamily:'"Cascadia Mono",Consolas,"Microsoft YaHei UI",monospace',theme:webLayouts.terminalTheme()});
+  const term = new Terminal({cursorBlink:true, minimumContrastRatio:4.5, scrollback:5000, rescaleOverlappingGlyphs:true, letterSpacing:0, fontSize:workbench.fontSize(), fontFamily:'"Cascadia Mono",Consolas,"Microsoft YaHei UI",monospace',theme:webLayouts.terminalTheme()});
   const mount = make("div","terminal-mount"); surface.append(mount);
   const fit = new FitAddon.FitAddon(); term.loadAddon(fit); term.open(mount);
   const t = {s,surface,mount,term,fit,ready:false,key:null,delay:1000,note:"正在连接…",queue:Promise.resolve()};
@@ -284,7 +322,7 @@ function openTab(s, background = false) {
   let remainder = 0;
   term.attachCustomWheelEventHandler(ev => {
     if (s.native || term.modes.mouseTrackingMode !== "none" || ev.ctrlKey) return true;
-    const rect = surface.getBoundingClientRect();
+    const rect = mount.querySelector(".xterm-screen").getBoundingClientRect();
     const height = Math.max(1,rect.height / term.rows);
     const delta = ev.deltaY * (ev.deltaMode === 1 ? 1 : ev.deltaMode === 2 ? term.rows : 1 / height);
     if (delta * remainder < 0) remainder = 0;
@@ -306,12 +344,17 @@ function fileSize(n) {
 }
 let entries = [], fileSelection = null, activePreview = null;
 function targetNow() { return tabs.get(selected)?.s.native || null; }
+function shortPath(path) {
+  const parts = (path || "").match(/[^\\/]+[\\/]*/g) || [];
+  const separator = path?.includes("\\") ? "\\" : "/";
+  return parts.length > 3 ? "…"+separator+parts.slice(-3).join("") : path;
+}
 function drawFiles() {
   const filter = $("file-filter").value.toLocaleLowerCase();
   const visible = entries.filter(f => f.name.toLocaleLowerCase().includes(filter));
   const rows = visible.map(f => {
     const dir = f.type === "dir", row = make("button","file-row" + (f.path === fileSelection?.path ? " selected" : ""));
-    const name = make("span","file-name"); name.append(workbench.icon(dir ? "Folder" : "File"),document.createTextNode(f.name));
+    const name = make("span","file-name"); name.append(workbench.icon(dir ? "Folder" : "File"),make("span","file-basename",f.name));
     const mtime = Number(f.mtime);
     row.append(name,make("span","file-size",dir ? "—" : fileSize(f.size)),make("span","file-date",mtime > 0 ? new Date(mtime*1000).toLocaleString("zh-CN",{hour12:false}) : "—"));
     row.title = f.path;
@@ -321,7 +364,7 @@ function drawFiles() {
     return row;
   });
   $("files").replaceChildren(...(rows.length ? rows : [empty(entries.length ? "没有匹配的文件" : "目录为空")]));
-  $("file-count").textContent = visible.length+" / "+entries.length+" 项"; workbench.fileButtons();
+  $("file-count").textContent = (filter ? visible.length+" / "+entries.length : entries.length)+" 项"; workbench.fileButtons();
 }
 async function loadFiles(path) {
   const target=targetNow(), id=++fileSeq; if (!config && !target) return;
@@ -330,9 +373,9 @@ async function loadFiles(path) {
     if (id !== fileSeq) return;
     const next=data.path || ""; workbench.recordFolder(folder,next);
     folder=next; parent=data.parent ?? null; fileSelection=null;
-    $("folder").textContent=folder || "根目录"; $("folder").title=folder; $("up").disabled=parent===null;
+    $("folder").textContent=shortPath(folder) || "根目录"; $("folder").title=folder; $("up").disabled=parent===null;
     entries=(data.entries || []).slice().sort((a,b)=>(b.type==="dir")-(a.type==="dir") || a.name.localeCompare(b.name,"zh-CN",{numeric:true}));
-    $("term-path").textContent=folder; drawFiles();
+    drawFiles();
   } catch(e) { if(id===fileSeq) {entries=[]; fileSelection=null; workbench.fileFailure(); $("files").replaceChildren(empty(errorText(e)));} }
 }
 async function preview(f) {
@@ -384,8 +427,8 @@ async function loadGpu(force = false) {
     const expanded = new Set([...$("gpu").querySelectorAll("details[open]")].map(d => d.dataset.key));
     const hosts = (data.hosts || []).map(h => gpuHost(h,expanded));
     $("gpu").replaceChildren(...(hosts.length?hosts:[empty("服务端尚未配置 GPU 主机。")]));
-    $("sample").textContent = "最近获取 " + new Date().toLocaleTimeString("zh-CN",{hour12:false});
-  } catch (e) { if (seq === generation && !targetNow()) { $("gpu").replaceChildren(empty(errorText(e))); $("sample").textContent = "获取失败"; } }
+    workbench.gpuSample(true);
+  } catch (e) { if (seq === generation && !targetNow()) { $("gpu").replaceChildren(empty(errorText(e))); workbench.gpuSample(false); } }
   finally { if (gpuBusy === seq) gpuBusy = null; }
 }
 for (const b of document.querySelectorAll("[data-close]")) b.onclick = () => b.closest("dialog").close();

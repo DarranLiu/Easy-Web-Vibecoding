@@ -70,6 +70,7 @@ jobs:
             desktop/hosts-preview.png
             desktop/tasks-preview.png
             desktop/layout-preview.png
+            desktop/workspace-preview.png
           if-no-files-found: error
 
   linux-install:

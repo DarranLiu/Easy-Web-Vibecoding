@@ -79,14 +79,20 @@ kbd {margin-left:auto;padding:0 4px;border:1px solid #45454a;border-radius:3px;f
 .detail-line span:first-child {color:var(--quiet)}
 .desk {flex:1;min-width:0;display:flex;flex-direction:column}
 .tabstrip {height:35px;flex:none;border-bottom:1px solid var(--line);gap:3px;padding-right:7px;background:#19191c}
-#tabs {display:flex;overflow:auto;height:100%;max-width:calc(100% - 150px);scrollbar-width:none}
+#tabs {display:flex;min-width:0;overflow-x:auto;overflow-y:hidden;height:100%;scrollbar-width:none}
+.tabstrip>button,.tab .icon,.terminal-tools>button,.file-path>.icon {flex:none}
+.tabstrip,.dock-title,.terminal-tools,.file-columns,#monitor-tabs,#web-screen-bar,footer {user-select:none}
+#tab-list-dialog {width:min(360px,90vw)}
+#tab-list-items {display:grid;max-height:55vh;gap:2px}
+#tab-list-items button {display:block;text-align:left;white-space:normal;overflow-wrap:anywhere}
+#tab-list-items [aria-current=true] {background:var(--accent-soft,#263a52);color:var(--blue)}
 .placeholder-tab {padding:8px 14px;color:var(--quiet)}
-.tab {display:flex;align-items:center;gap:5px;padding-left:12px;border-right:1px solid var(--line);min-width:80px}
+.tab {display:flex;align-items:center;gap:5px;padding:0 4px 0 9px;border-right:1px solid var(--line);flex:0 0 auto;min-width:104px;max-width:184px}
 .tab.active {background:#232327;box-shadow:inset 0 2px #539bef}
-.tab-title {font-size:12px;padding:3px;max-width:180px;overflow:hidden;text-overflow:ellipsis}
+.tab-title {display:block;min-width:0;flex:1;text-align:left;font-size:12px;padding:3px;overflow:hidden;text-overflow:ellipsis}
 .tab .icon {font-size:16px;width:23px;height:23px;margin-right:2px}
 .dot {width:6px;height:6px;border-radius:50%;background:#767680;display:inline-block;flex:none}
-.dot.live,footer .dot {background:#75be97}
+.dot.live {background:#75be97}
 .docks {display:flex;flex:1;min-height:0}
 #working {display:flex;flex-direction:column;flex:1;min-width:0;min-height:0}
 .terminal-section {flex:1;min-height:0;display:flex;flex-direction:column}
@@ -107,7 +113,7 @@ kbd {margin-left:auto;padding:0 4px;border:1px solid #45454a;border-radius:3px;f
 .resize-y {height:4px;cursor:row-resize}
 .resize-x {width:4px;cursor:col-resize}
 .resize-x:hover,.resize-y:hover {background:var(--blue)}
-.file-section {height:var(--file-height);min-height:0;display:flex;flex-direction:column;background:#1a1a1d}
+.file-section {flex:none;height:clamp(min(194px,45%),var(--file-height),75%);min-height:0;container-type:inline-size;display:flex;flex-direction:column;background:#1a1a1d}
 .file-section .dock-title {background:#212124}
 .file-path,.file-tools {min-height:31px;padding:2px 8px;border-bottom:1px solid #2e2e33;gap:3px}
 .file-tools .searchbox {max-width:240px;margin-right:5px}
@@ -118,9 +124,27 @@ kbd {margin-left:auto;padding:0 4px;border:1px solid #45454a;border-radius:3px;f
 .file-columns {padding:3px 12px}
 .file-row {width:100%;border-radius:0;padding:3px 12px;min-height:25px;border:0;font-size:12px}
 .file-name {display:flex;align-items:center;gap:8px}
-.file-name svg {color:#84aaca;width:15px;height:15px}
+.file-basename,.screen-name {min-width:0;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
+.file-name svg {flex:none;color:#84aaca;width:15px;height:15px}
 .file-size,.file-date {font:11px "Cascadia Mono",Consolas,monospace;color:var(--quiet)}
-#files {flex:1}
+#files {flex:1;scrollbar-gutter:stable}
+.file-toolbar {display:flex;flex-wrap:wrap;flex:none}
+.file-toolbar .file-path {flex:1 1 190px;min-width:0}
+.file-path .spacer {display:none}
+.file-path #folder {flex:1;min-width:0}
+.file-toolbar .file-tools {flex:1 1 260px;min-width:0}
+.file-tools .searchbox {min-width:0;flex:1}
+.file-tools .icon {flex:none}
+.file-toolbar input {min-width:0}
+@container(max-width:455px){.file-toolbar .file-tools,.file-toolbar .file-path {flex-basis:100%}.file-columns,.file-row {grid-template-columns:minmax(0,1fr) 48px 82px}}
+#term-path {min-width:0;max-width:40%}
+#server-label,#metric-host,#status {min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#server-label {max-width:36%}
+footer button {flex:none}
+.monitor-host>div {min-width:0}
+.capability-note {font-size:11px;color:var(--quiet);margin:8px 0}
+.dock-title .file-count {min-width:0;padding:0;border:0;font-weight:400}
+.terminal-mount .xterm-viewport {scrollbar-width:thin;scrollbar-color:#686872 transparent}
 .file-count,#sample {padding:3px 11px;color:var(--quiet);font-size:11px;border-top:1px solid var(--line)}
 #monitor-panel {width:var(--monitor)}
 .monitor-scroll {flex:1;padding:12px}

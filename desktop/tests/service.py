@@ -28,6 +28,15 @@ else:
     SESSIONS.extend({"id":f"render-{i}","type":"shell","title":name,"cwd":ROOT,"alive":True}
                     for i,name in enumerate(["实验日志","训练输出","实验日志","验证结果"],1))
 
+def crowded_workspace():
+    return (Path(sys.argv[1]) / "crowded-workspace").is_file()
+
+def active_sessions():
+    if SECOND or not crowded_workspace():
+        return SESSIONS
+    return [*SESSIONS, *({"id": f"desk-{n}", "title": f"推理实验记录 · 第 {n:02} 组",
+                          "type":"shell","cwd":ROOT,"alive":True} for n in range(1, 15))]
+
 @web.middleware
 async def authorize(request, handler):
     if request.path != "/api/login" and request.cookies.get("cc_web_token") not in {COOKIE, OTHER_COOKIE, GUEST_COOKIE}:
@@ -72,7 +81,8 @@ async def saved_screen(request):
               "active":"stopped", "direction":"col", "ratios":{}, "maximized":0}
     dense = {"id":"screen3","name":"四窗实验","panes":[f"render-{n}" for n in range(1,5)],
              "active":"render-1","direction":"row","ratios":{},"maximized":None}
-    return web.json_response({**first,"screenSchema":1,"screens":[second,first,dense],"activeScreen":"screen1","revision":5})
+    triple = {**dense, "id":"screen4", "name":"三窗监控", "panes":dense["panes"][:3]}
+    return web.json_response({**first,"screenSchema":1,"screens":[second,first,dense,triple],"activeScreen":"screen1","revision":5})
 
 
 @routes.get("/api/workspaces")
@@ -83,7 +93,7 @@ async def workspace_tree(request):
 @routes.get("/api/sessions")
 async def sessions(request):
     archived = {"id":"stopped","title":"已归档实验","alive":False,"cwd":ROOT,"type":"codex"}
-    return web.json_response({"sessions": SESSIONS if SECOND else [*SESSIONS,archived]})
+    return web.json_response({"sessions": SESSIONS if SECOND else [*active_sessions(),archived]})
 
 @routes.post("/api/sessions/{sid}/restore")
 async def restore(request):
@@ -109,7 +119,9 @@ async def files(request):
         return web.json_response({"path": "", "parent": None, "entries": [{"path":ROOT,"name":ROOT,"type":"dir"}]})
     return web.json_response({"path": ROOT, "parent": None, "entries": [
         {"name": "checkpoints", "type": "dir", "path": ROOT + "/checkpoints"},
-        {"name": "日志 #1.txt", "type": "file", "path": SOURCE, "size": 128}
+        {"name": "日志 #1.txt", "type": "file", "path": SOURCE, "size": 128},
+        *({"name":f"run-{n}.log", "type":"file", "path":ROOT+f"/run-{n}.log", "size":512*n}
+          for n in range(1,5))
     ]})
 
 @routes.get("/api/fs/text")
@@ -121,6 +133,8 @@ async def preview(request):
 @routes.get("/api/system")
 async def system(request):
     import time
+    if crowded_workspace():
+        raise web.HTTPNotFound()
     return web.json_response({"host":"vision-node","os":"Linux","cores":32,"time":time.time(),"cpu":12.5,
         "memory_total":137438953472,"memory_available":89764816486,"rx":12000000,"tx":6500000,
         "disk_total":1099511627776,"disk_used":329853488332})
@@ -136,7 +150,7 @@ async def gpu(request):
 
 @routes.get("/ws/term/{sid}")
 async def terminal(request):
-    if request.match_info["sid"] not in {s["id"] for s in SESSIONS}:
+    if request.match_info["sid"] not in {s["id"] for s in active_sessions()}:
         raise web.HTTPNotFound()
     socket = web.WebSocketResponse()
     await socket.prepare(request)
