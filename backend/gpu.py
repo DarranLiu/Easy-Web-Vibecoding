@@ -25,7 +25,7 @@ CACHE_TTL = 3.0          # seconds; a panel refreshing faster than this is serve
 PROBE_TIMEOUT = 12       # seconds per host
 
 _lock = threading.RLock()
-_cache: dict = {}        # addr -> (timestamp, payload)
+_cache: dict = {}        # addr -> latest queued, running or completed probe
 _pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="gpu")
 
 # ssh targets only — never a shell fragment. Anything else is rejected outright
@@ -208,32 +208,48 @@ def _state(util, mem_used, procs):
     return "idle"
 
 
-def probe(addr: str, force: bool = False):
-    now = time.time()
-    if not force:
-        with _lock:
-            hit = _cache.get(addr)
-        if hit and now - hit[0] < CACHE_TTL:
-            return hit[1]
+def _sample(addr: str):
     out, err = _run(addr)
     if err is None:
         try:
-            payload = {"ok": True, "gpus": _parse(out), "ts": now}
+            payload = {"ok": True, "gpus": _parse(out)}
         except Exception as e:
-            payload = {"ok": False, "error": str(e), "ts": now}
+            payload = {"ok": False, "error": str(e)}
     else:
-        payload = {"ok": False, "error": err, "ts": now}
+        payload = {"ok": False, "error": err}
+    payload["ts"] = time.time()
+    return time.monotonic(), payload
+
+
+def _schedule_probe(addr: str, force: bool):
+    # Join even a forced refresh while its SSH call is in flight. Submit only
+    # distinct probes to the bounded pool so waiters never occupy its workers.
     with _lock:
-        _cache[addr] = (now, payload)
+        previous = _cache.get(addr)
+        if previous is not None:
+            if not previous.done():
+                return previous
+            if not force and not previous.cancelled() and previous.exception() is None:
+                completed, _ = previous.result()
+                if time.monotonic() - completed < CACHE_TTL:
+                    return previous
+        pending = _pool.submit(_sample, addr)
+        _cache[addr] = pending
+        return pending
+
+
+def probe(addr: str, force: bool = False):
+    _, payload = _schedule_probe(addr, force).result()
     return payload
 
 
 def snapshot(force: bool = False):
     """Probe every configured host in parallel and summarise per-user usage."""
     hosts = list_hosts()
-    results = list(_pool.map(lambda h: probe(h["addr"], force), hosts))
+    pending = [_schedule_probe(h["addr"], force) for h in hosts]
     out = []
-    for h, r in zip(hosts, results):
+    for h, future in zip(hosts, pending):
+        _, r = future.result()
         entry = {"name": h["name"], "addr": h["addr"], **r}
         if r.get("ok"):
             gpus = r["gpus"]
