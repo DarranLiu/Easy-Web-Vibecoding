@@ -41,6 +41,7 @@ function createDialog() {
 }
 function clearWorkspace() {
   generation++;
+  window.webLayouts?.reset();
   for (const tab of [...tabs.values()]) if (!tab.s.native) disposeTab(tab);
   sessions = []; config = null; sessionsSeq++; gpuBusy = null;
   selected = tabs.has(selected) ? selected : [...tabs.keys()].at(-1) || null;
@@ -127,6 +128,7 @@ function renderTabs() {
     name.onclick = () => selectTab(t);
     const close = make("button","icon","×"); close.title = t.s.native ? "关闭终端" : "分离会话"; close.setAttribute("aria-label","分离 " + liveName(t.s));
     close.onclick = () => {
+      window.webLayouts?.leave();
       const wasActive = selected === t.s.id;
       const other = splitPair?.find(id => id !== t.s.id);
       disposeTab(t);
@@ -137,6 +139,7 @@ function renderTabs() {
       }
       renderSessions(); renderTabs();
     };
+    box.dataset.sid = t.s.id;
     box.append(make("i","dot"+(t.ready?" live":"")),name,close); list.append(box);
   }
   $("terminal-host").hidden = !tabs.size; $("welcome").hidden = !!tabs.size;
@@ -147,10 +150,11 @@ function renderTabs() {
   $("split").setAttribute("aria-pressed",String(!!splitPair));
   $("split").textContent = splitPair ? "合并视图" : "并排";
   for (const item of tabs.values()) {
-    item.surface.hidden = splitPair ? !splitPair.includes(item.s.id) : item.s.id !== selected;
+    if (!window.webLayouts?.active()) item.surface.hidden = splitPair ? !splitPair.includes(item.s.id) : item.s.id !== selected;
     item.surface.style.order = splitPair ? splitPair.indexOf(item.s.id) : 0;
     item.surface.classList.toggle("focused",item.s.id === selected);
   }
+  window.webLayouts?.render();
 }
 function disposeTab(t) {
   if (splitPair?.includes(t.s.id)) splitPair = null;
@@ -160,6 +164,7 @@ function disposeTab(t) {
   t.term.dispose(); t.surface.remove();
 }
 function selectTab(t) {
+  window.webLayouts?.select(t);
   if (splitPair && !splitPair.includes(t.s.id)) {
     const slot = splitPair.indexOf(selected);
     splitPair[slot < 0 ? 0 : slot] = t.s.id;
@@ -211,17 +216,17 @@ function connectTab(t) {
     renderTabs(); void loadSessions();
   });
 }
-function openTab(s) {
-  workbench.page("desk");
-  if (tabs.has(s.id)) { selectTab(tabs.get(s.id)); return; }
+function openTab(s, background = false) {
+  if (!background) workbench.page("desk");
+  if (tabs.has(s.id)) { if (!background) selectTab(tabs.get(s.id)); return; }
   const surface = make("div","surface");
   $("terminal-host").hidden = false; $("terminal-host").append(surface);
-  const term = new Terminal({cursorBlink:true, scrollback:5000, fontSize:workbench.fontSize(), fontFamily:'"Cascadia Mono",Consolas,"Microsoft YaHei UI",monospace',theme:{background:"#171719",foreground:"#dedee2",cursor:"#e0e3e8",selectionBackground:"#384c66"}});
+  const term = new Terminal({cursorBlink:true, scrollback:5000, fontSize:workbench.fontSize(), fontFamily:'"Cascadia Mono",Consolas,"Microsoft YaHei UI",monospace',theme:webLayouts.terminalTheme()});
   const fit = new FitAddon.FitAddon(); term.loadAddon(fit); term.open(surface);
   const t = {s,surface,term,fit,ready:false,key:null,delay:1000,note:"正在连接…",queue:Promise.resolve()};
   t.observer = new ResizeObserver(() => { if (!surface.hidden && tabs.has(s.id)) fit.fit(); });
   t.observer.observe(surface); tabs.set(s.id,t);
-  surface.addEventListener("focusin", () => { if (splitPair && selected !== s.id) selectTab(t); });
+  surface.addEventListener("focusin", () => { if ((splitPair || webLayouts.onScreen(s.id)) && selected !== s.id) selectTab(t); });
   term.onData(data => send(t,{type:"input",data}));
   term.onResize(({cols,rows}) => send(t,{type:"resize",cols,rows}));
   term.attachCustomKeyEventHandler(ev => {
@@ -243,7 +248,8 @@ function openTab(s) {
     if (lines) send(t,{type:"scroll",lines,row});
     ev.preventDefault(); return false;
   });
-  selectTab(t); connectTab(t);
+  if (!background) selectTab(t);
+  connectTab(t);
 }
 
 function fileSize(n) {
@@ -344,6 +350,7 @@ action("session-refresh",loadSessions); action("gpu-refresh",()=>workbench.refre
 action("file-refresh",()=>loadFiles(folder)); action("up",()=>{ if(parent!==null) void loadFiles(parent); });
 function setLayout(kind,count) {
   if (tabs.size<count || !tabs.has(selected)) return;
+  window.webLayouts?.leave();
   const same=splitPair?.length===count && layoutKind===kind;
   layoutKind=kind; splitPair=same ? null : [selected,...[...tabs.keys()].filter(id=>id!==selected).slice(0,count-1)];
   selectTab(tabs.get(selected));

@@ -10,6 +10,9 @@ from yarl import URL
 
 COOKIE = secrets.token_hex(24)
 TOKEN = secrets.token_urlsafe(24)
+OTHER_KEY = secrets.token_urlsafe(24)
+OTHER_COOKIE = secrets.token_hex(24)
+GUEST_COOKIE = secrets.token_hex(24)
 ROOT = "/projects/vision"
 SOURCE = ROOT + "/日志 #1.txt"
 SESSIONS = [{"id": "shell-a", "type": "shell", "title": "训练终端", "cwd": ROOT, "alive": True}]
@@ -24,7 +27,7 @@ if SECOND:
 
 @web.middleware
 async def authorize(request, handler):
-    if request.path != "/api/login" and request.cookies.get("cc_web_token") != COOKIE:
+    if request.path != "/api/login" and request.cookies.get("cc_web_token") not in {COOKIE, OTHER_COOKIE, GUEST_COOKIE}:
         return web.json_response({"detail": "bad or missing token"}, status=401)
     return await handler(request)
 
@@ -35,19 +38,47 @@ async def login(request):
     supplied = (await request.json()).get("token")
     provisioned = Path(sys.argv[1]) / "new-service-token" if len(sys.argv)>1 else None
     additional = provisioned.read_text() if provisioned and provisioned.exists() else None
-    if supplied != TOKEN and (not additional or supplied != additional):
+    if supplied not in (TOKEN, OTHER_KEY, "") and (not additional or supplied != additional):
         return web.json_response({"detail": "bad token"}, status=401)
-    res = web.json_response({"ok": True, "auth": True})
-    res.set_cookie("cc_web_token", COOKIE, httponly=True, samesite="Strict")
+    res = web.json_response({"ok": True, "auth": bool(supplied)})
+    cookie = GUEST_COOKIE if not supplied else OTHER_COOKIE if supplied == OTHER_KEY else COOKIE
+    res.set_cookie("cc_web_token", cookie, httponly=True, samesite="Strict")
     return res
 
 @routes.get("/api/config")
 async def config(request):
     return web.json_response({"defaultDir": ROOT, "roots": [ROOT], "types": {"shell": True, "codex": True}})
 
+@routes.get("/api/layout-binding/desktop")
+async def binding(request):
+    cookie = request.cookies.get("cc_web_token")
+    if cookie == GUEST_COOKIE:
+        raise AssertionError("unauthenticated clients must not request layout bindings")
+    if cookie == OTHER_COOKIE or SECOND:
+        return web.json_response({"enabled": True, "revision": 0, "device": None})
+    return web.json_response({"enabled": True, "revision": 1, "device": "desktop_user_research"})
+
+
+@routes.get("/api/layouts/{device}")
+async def saved_screen(request):
+    if request.cookies.get("cc_web_token") != COOKIE or request.match_info["device"] != "desktop_user_research":
+        raise web.HTTPForbidden()
+    first = {"id":"screen1", "name":"训练工作台", "panes":["shell-a","codex-b",None,"removed"],
+             "active":"shell-a", "direction":"row", "ratios":{"cols":[2,1],"rows":[1,2]}, "maximized":None}
+    second = {"id":"screen2", "name":"实验记录", "panes":["stopped",None],
+              "active":"stopped", "direction":"col", "ratios":{}, "maximized":0}
+    return web.json_response({**first,"screenSchema":1,"screens":[second,first],"activeScreen":"screen1","revision":5})
+
+
+@routes.get("/api/workspaces")
+async def workspace_tree(request):
+    return web.json_response({"workspaces":[{"id":"vision","name":"视觉实验","members":["shell-a","codex-b"]}]})
+
+
 @routes.get("/api/sessions")
 async def sessions(request):
-    return web.json_response({"sessions": SESSIONS})
+    archived = {"id":"stopped","title":"已归档实验","alive":False,"cwd":ROOT,"type":"codex"}
+    return web.json_response({"sessions": SESSIONS if SECOND else [*SESSIONS,archived]})
 
 @routes.post("/api/sessions/{sid}/restore")
 async def restore(request):
@@ -183,7 +214,7 @@ async def main():
         await gateway.setup()
         await web.TCPSite(gateway, lan, 0).start()
         import json
-        print(json.dumps({"port":port,"address":f"{lan}:{gateway.addresses[0][1]}/forward/easy","token":TOKEN}), flush=True)
+        print(json.dumps({"port":port,"address":f"{lan}:{gateway.addresses[0][1]}/forward/easy","token":TOKEN,"otherKey":OTHER_KEY}), flush=True)
         await asyncio.Event().wait()
 
 if __name__ == "__main__":

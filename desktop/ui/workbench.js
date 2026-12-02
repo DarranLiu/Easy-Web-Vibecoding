@@ -115,7 +115,7 @@ const workbench = (() => {
   function connected(addressValue,pick=true){
     if(waitingProfile?.url===addressValue)stamp(waitingProfile);
     waitingProfile=null;$("server-label").dataset.address=addressValue;page("desk");
-    context(tabs.get(selected),true);renderTabs();if(pick)sessionPicker();
+    context(tabs.get(selected),true);renderTabs();window.webLayouts?.connected();if(pick)sessionPicker();
   }
   wire("add-host",()=>hostForm());wire("edit-host",()=>hostForm(byId(activeHost)));
   $("host-filter").oninput=renderHosts;$("filter-protocol").onchange=renderHosts;
@@ -267,7 +267,7 @@ const workbench = (() => {
   }
   function fontSize(){return Math.max(10,Math.min(26,Number(stored("font",14)) || 14));}
   function settings(){const label=make("label","","终端字号"),size=make("input");size.type="number";size.min=10;size.max=26;size.value=fontSize();label.append(size);
-    tools("工作台设置",label,button("保存",()=>{save("font",Math.max(10,Math.min(26,Number(size.value)||14)));for(const t of tabs.values()){
+    tools("工作台设置",webLayouts.settings(),label,button("保存",()=>{save("font",Math.max(10,Math.min(26,Number(size.value)||14)));for(const t of tabs.values()){
       t.term.options.fontSize=fontSize();if(!t.surface.hidden)t.fit.fit();}$("tools-dialog").close();},"primary"),desktopUpdates.panel());}
   function palette(){ $("palette-query").value="";paletteResults();show("palette");$("palette-query").focus();}
   function paletteResults(){

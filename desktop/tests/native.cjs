@@ -45,7 +45,7 @@ async function run() {
   try {
     const lines=createInterface({input:service.stdout});
     const [serviceInfo]=await Promise.race([once(lines,"line"),once(service,"exit").then(()=>{throw Error("Fixture exited early");})]);
-    const {port,address,token}=JSON.parse(serviceInfo);
+    const {port,address,token,otherKey}=JSON.parse(serviceInfo);
     const debugPort=await freePort();
     app=spawn(path.resolve(__dirname,"../target/release/easy-vibe-desktop.exe"),[],{env:{
       ...process.env, WEBVIEW2_USER_DATA_FOLDER:profile,
@@ -138,6 +138,33 @@ async function run() {
     await wait("gpuBusy===null && document.querySelector('#gpu details[data-key]').open","GPU refresh preserves expanded processes");
     const png=await cdp.call("Page.captureScreenshot",{format:"png"});
     await fs.writeFile(path.resolve(__dirname,"../preview.png"),Buffer.from(png.data,"base64"));
+    await click("session-picker");
+    await wait("!document.getElementById('web-import').disabled","offer from authenticated web key");
+    assert.equal(await js("read('web-layout-import','desktop_other').then(()=>false,()=>true)"),true);
+    await click("web-import");
+    const screenTab=name=>"[...document.querySelectorAll('#web-screens button')].find(b=>b.textContent.includes("+JSON.stringify(name)+"))";
+    await wait("selected==='shell-a' && document.querySelectorAll('.web-grid .surface:not([hidden])').length===2 && document.querySelectorAll('.web-slot').length===2","import four original slots including empty and missing");
+    const widths=await js("getComputedStyle(document.getElementById('terminal-host')).gridTemplateColumns.split(' ').map(parseFloat)");
+    assert.ok(widths.length===2 && Math.abs(widths[0]/widths[1]-2)<0.03,"preserve 2:1 column ratio");
+    await js(screenTab("实验记录")+".click()");
+    await wait("!document.getElementById('web-unmaximize').hidden && document.querySelector('.web-slot').textContent.includes('会话已停止')","archived session stays stopped and maximized");
+    await click("web-unmaximize");
+    await wait("document.querySelectorAll('.web-slot').length===2","unmaximize restores both original slots");
+    await js(screenTab("训练工作台")+".click()");
+    await click("nav-settings");
+    const appearance="document.querySelectorAll('.web-preferences select')";
+    await js(appearance+"[0].value='web';"+appearance+"[0].dispatchEvent(new Event('change'))");
+    await js(appearance+"[1].value='light';"+appearance+"[1].dispatchEvent(new Event('change'))");
+    await js("document.querySelector('#tools-dialog [data-close]').click()");
+    await wait("document.documentElement.dataset.ui==='bridge' && document.getElementById('web-tree').innerText.includes('视觉实验') && tabs.get('shell-a').ready && tabs.get('codex-b').ready","web theme keeps live terminals and workspace tree");
+    const layoutShot=await cdp.call("Page.captureScreenshot",{format:"png"});
+    await fs.writeFile(path.resolve(__dirname,"../layout-preview.png"),Buffer.from(layoutShot.data,"base64"));
+    await click("nav-settings");
+    await js(appearance+"[0].value='desktop';"+appearance+"[0].dispatchEvent(new Event('change'))");
+    await js("document.querySelector('#tools-dialog [data-close]').click()");
+    await wait("document.getElementById('web-tree').hidden && selected==='shell-a' && document.querySelectorAll('.web-slot').length===2","desktop theme keeps imported panes");
+    await js(screenTab("桌面标签")+".click()");
+    await wait("selected==='shell-a' && !document.querySelector('.web-grid') && tabs.get(selected).ready","return to pre-import desktop");
     // Two authenticated servers deliberately reuse shell-a. The selected host owns all actions.
     peer=spawn("python",["-u",path.join(__dirname,"service.py"),profile,"queue-peer"],{stdio:["ignore","pipe","inherit"],windowsHide:true});
     const [peerInfo]=await Promise.race([once(createInterface({input:peer.stdout}),"line"),once(peer,"exit").then(()=>{throw Error("Queue peer exited early");})]);
@@ -167,6 +194,14 @@ async function run() {
     await click("connection-button");
     await wait("tabs.size===0 && document.getElementById('new').disabled && !document.querySelector('.gpu-card')","disconnect clears remote data");
     assert.equal(await js("Object.values(localStorage).some(value=>value.includes("+JSON.stringify(token)+"))"),false);
+    for (const [key,reason] of [[otherKey,"尚未绑定"],["","同步需要"]]) {
+      await click("welcome-action");await fill("address",address);await fill("token",key);await click("login");
+      await wait("document.getElementById('session-dialog').open && document.getElementById('web-import-state').textContent.includes("+JSON.stringify(reason)+")","same URL rejects layout import without matching key");
+      assert.equal(await js("document.getElementById('web-import').disabled && !document.getElementById('web-screens').textContent.includes('训练工作台')"),true);
+      assert.equal(await js("read('web-layout-import','desktop_user_research').then(r=>!!r.layout,()=>false)"),false);
+      await js("document.querySelector('#session-dialog [data-close]').click()");await click("connection-button");
+      await wait("config===null","reset authenticated view");
+    }
     await click("welcome-action");await fill("address",address.replace("/forward/","/setup/"));await click("login");
     await wait("document.getElementById('deploy-dialog').open","missing service offers verified SSH deployment");
     await js("const selector=document.getElementById('deploy-profile');selector.value=[...selector.options].find(o=>o.textContent.includes('SSH integration')).value;selector.dispatchEvent(new Event('change'))");

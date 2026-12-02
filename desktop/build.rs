@@ -16,5 +16,8 @@ fn main() {
         println!("cargo:rerun-if-changed={}", source.display());
         fs::copy(&source, destination.join(name)).expect("copy bundled xterm.js from frontend/vendor");
     }
+    let web_style = "../frontend/workspace-design.css";
+    println!("cargo:rerun-if-changed={web_style}");
+    fs::copy(web_style, destination.join("web-workspace.css")).expect("bundle web workspace theme");
     tauri_build::build();
 }

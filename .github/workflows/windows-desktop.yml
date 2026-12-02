@@ -2,7 +2,7 @@ name: Windows desktop
 on:
   push:
     branches: [desktop/windows-rust, main]
-    paths: ['desktop/**', 'frontend/vendor/**', 'backend/host_metrics.py', 'deploy/install-desktop-service.sh', '.github/workflows/windows-desktop.yml']
+    paths: ['desktop/**', 'frontend/vendor/**', 'frontend/workspace-design.css', 'backend/host_metrics.py', 'deploy/install-desktop-service.sh', '.github/workflows/windows-desktop.yml']
   workflow_dispatch:
 
 concurrency:
@@ -69,6 +69,7 @@ jobs:
             desktop/preview.png
             desktop/hosts-preview.png
             desktop/tasks-preview.png
+            desktop/layout-preview.png
           if-no-files-found: error
 
   linux-install:

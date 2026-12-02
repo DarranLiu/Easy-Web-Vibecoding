@@ -15,6 +15,7 @@ pub struct Server {
     base: Url,
     client: Client,
     jar: Arc<Jar>,
+    authenticated_key: bool,
 }
 
 fn private_v4(ip: Ipv4Addr) -> bool {
@@ -140,8 +141,10 @@ impl Server {
         let client = Client::builder().cookie_provider(jar.clone()).redirect(Policy::none())
             .connect_timeout(Duration::from_secs(8)).timeout(Duration::from_secs(35))
             .build().map_err(|e| e.to_string())?;
-        let server = Self { base, client, jar };
-        response(server.client.post(server.url("api/login")?).json(&json!({"token":token.trim()}))).await?;
+        let login_url = base.join("api/login").map_err(|e| e.to_string())?;
+        let login = response(client.post(login_url).json(&json!({"token":token.trim()}))).await?;
+        let authenticated_key = !token.trim().is_empty() && login["ok"] == true && login["auth"] == true;
+        let server = Self { base, client, jar, authenticated_key };
         let config = response(server.client.get(server.url("api/config")?)).await?;
         if !config["types"].is_object() || !config["defaultDir"].is_string() {
             return Err("该地址没有返回 Easy Web Vibecoding 的服务配置。".into());
@@ -153,9 +156,48 @@ impl Server {
         self.base.join(path).map_err(|e| e.to_string())
     }
 
+    // The web service scopes this binding to the authenticated access key. The
+    // renderer may confirm an offered source but cannot supply the source URL.
+    async fn web_layout(&self, expected: Option<&str>) -> Result<Value> {
+        if !self.authenticated_key {
+            return Ok(json!({"available":false,"reason":"同步需要使用网页版的访问 Key 登录。"}));
+        }
+        let url = self.url("api/layout-binding/desktop")?;
+        let binding = response(self.client.get(url.clone())).await?;
+        let Some(device) = binding["device"].as_str().filter(|_| binding["enabled"] == true) else {
+            return Ok(json!({"available":false,"reason":"当前 Key 尚未绑定网页版桌面布局。"}));
+        };
+        let valid = device.strip_prefix("desktop_").is_some_and(|name| !name.is_empty() && name.len() <= 48 &&
+            name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'));
+        if !valid || binding["revision"].as_u64().unwrap_or(0) == 0 {
+            return Err("服务返回了无效的布局绑定。".into());
+        }
+        if expected.is_some_and(|offered| offered != device) {
+            return Err("当前 Key 的布局绑定已变化，请重新检查。".into());
+        }
+        let layout = response(self.client.get(self.url(&format!("api/layouts/{device}"))?)).await?;
+        if layout["revision"].as_u64().unwrap_or(0) == 0 {
+            return Ok(json!({"available":false,"reason":"此 Key 的网页布局尚未保存。"}));
+        }
+        if layout["screenSchema"] != 1 || !layout["panes"].is_array() {
+            return Err("此版本的网页布局暂不支持迁移。".into());
+        }
+        if response(self.client.get(url)).await? != binding {
+            return Err("读取期间布局绑定已变化，请重新检查。".into());
+        }
+        Ok(if expected.is_some() { json!({"available":true,"device":device,"layout":layout}) }
+           else { json!({"available":true,"device":device}) })
+    }
+
     pub async fn read(&self, resource: &str, path: &str, refresh: bool) -> Result<Value> {
+        match resource {
+            "web-layout-offer" => return self.web_layout(None).await,
+            "web-layout-import" => return self.web_layout(Some(path)).await,
+            _ => {}
+        }
         let route = match resource {
             "sessions" => "api/sessions",
+            "workspaces" => "api/workspaces",
             "gpu" => "api/gpu",
             "files" => "api/fs",
             "preview" => "api/fs/text",
