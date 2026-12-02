@@ -78,7 +78,7 @@ jobs:
           {
             printf 'Windows x64 便携版。打开客户端底部「客户端更新」，下载后选择「安装并重启」。首次安装可下载 ZIP，解压后运行 easy-vibe-desktop.exe。\n\n'
             printf '### 此版修复\n\n'
-            printf '%s\n' '- GPU 页只读取 GPU 采样，存储页优先读取磁盘接口。收起监控后暂停采样，重新打开时刷新。' '- 老服务反馈缺少系统接口后，一分钟内复用检测结果，切换会话可继续查看同一连接的 GPU 读数。手动刷新可提前重新检测。' '- 随本版提供的 Easy 后端合并同一 GPU 主机上正在进行的采样；已运行的服务可直接使用客户端侧的请求优化。'
+            printf '%s\n' '- 后台刷新会话列表失败时，仍可在已连接的终端输入和查看输出。打开「Agent 会话」可查看上次刷新成功的时间，并手动重试。' '- 慢请求跨过刷新周期时共用同一请求。暂时失败后自动延长重试间隔，恢复成功时清除提示。' '- 终端连接实际中断时，状态栏会提示正在重连，接回后显示已连接。'
             printf '\nEasy 远端会话可在更新重启后重新登录接回。本机 PowerShell 和直接 SSH 终端会随客户端退出。\n\n'
             printf '[构建与 Windows 窗口回归](https://github.com/%s/actions/runs/%s) · ZIP SHA-256 `%s`\n\n' "$GH_REPO" "$RUN" "$EXPECTED"
             printf '![存储监控（测试数据）](https://github.com/%s/releases/download/%s/storage-preview.png)\n\n' "$GH_REPO" "$tag"
