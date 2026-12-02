@@ -1,7 +1,9 @@
 from contextlib import ExitStack
 import os
 from pathlib import Path
+import select
 import shutil
+import sys
 import subprocess
 import tempfile
 import unittest
@@ -10,7 +12,7 @@ from unittest.mock import patch
 from backend import agent_sessions as sessions, agent_updates as updates, config, terminal_restart as restart
 
 
-@unittest.skipUnless(Path("/proc/self/exe").exists() and shutil.which("sleep"), "Linux native process fixture required")
+@unittest.skipUnless(Path("/proc/self/exe").exists(), "Linux native process fixture required")
 class NativeIdentityTests(unittest.TestCase):
     def setUp(self):
         self.stack = ExitStack()
@@ -28,19 +30,28 @@ class NativeIdentityTests(unittest.TestCase):
 
     def binary(self, path):
         path.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(shutil.which("sleep"), path)
+        shutil.copyfile("/proc/self/exe", path)
         path.chmod(0o700)
         return path
 
     def launch(self, path=None):
         path = path or self.binary(self.versions / "2.1.303")
-        child = subprocess.Popen([str(path), "60"], stdin=subprocess.DEVNULL,
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        # A readiness byte confirms exec and interpreter initialization have completed.
+        child = subprocess.Popen(
+            [sys.executable, "-S", "-c", "import os; os.write(1, b'R'); os.read(0, 1)"],
+            executable=str(path), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            start_new_session=True, env={**os.environ, "PYTHONHOME": sys.base_prefix},
+        )
         def stop():
             if child.poll() is None:
                 child.terminate()
             child.wait(timeout=5)
+            child.stdin.close()
+            child.stdout.close()
         self.stack.callback(stop)
+        ready, _, _ = select.select([child.stdout], [], [], 10)
+        self.assertTrue(ready, "native process did not signal readiness")
+        self.assertEqual(child.stdout.read(1), b"R", "native process exited during startup")
         info = sessions.process(child.pid)
         self.assertIsNotNone(info)
         self.assertEqual(info["comm"], path.name)
@@ -59,7 +70,7 @@ class NativeIdentityTests(unittest.TestCase):
              patch.object(restart, "_foreground", return_value=foreground), \
              patch.object(updates, "installed_version", return_value="2.1.303") as probe:
             value = updates.running_version("offline")
-        self.assertEqual(value["agent"], "claude")
+        self.assertEqual(value["agent"], "claude", value)
         self.assertEqual(value["version"], "2.1.303")
         self.assertEqual(value["state"], "running")
         probe.assert_called_once_with("claude", f"/proc/{info['pid']}/exe")
