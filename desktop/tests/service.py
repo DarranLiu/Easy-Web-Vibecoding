@@ -132,6 +132,7 @@ async def preview(request):
 
 @routes.get("/api/disk")
 async def disk(request):
+    request.app["monitor_counts"]["disk"] += 1
     if (Path(sys.argv[1]) / "no-disk-api").exists():
         raise web.HTTPNotFound()
     gib = 1024 ** 3
@@ -145,6 +146,7 @@ async def disk(request):
 
 @routes.get("/api/system")
 async def system(request):
+    request.app["monitor_counts"]["system"] += 1
     import time
     if crowded_workspace():
         raise web.HTTPNotFound()
@@ -154,6 +156,7 @@ async def system(request):
 
 @routes.get("/api/gpu")
 async def gpu(request):
+    request.app["monitor_counts"]["gpu"] += 1
     return web.json_response({"hosts": [
         {"addr":"local","name":"训练节点","ok":True,"gpus":[
             {"index":0,"name":"RTX A6000","state":"busy","util":41 if (Path(sys.argv[1])/"gpu-recovered").exists() else 87,"mem_used":32768,"mem_total":49152,"mem_pct":66.7,"temp":63,"power":218,
@@ -198,6 +201,10 @@ async def terminal(request):
             elif msg["type"] == "resize" and msg["cols"] >= 8 and msg["rows"] >= 2:
                 request.app["sizes"].append((msg["cols"],msg["rows"]))
     return socket
+
+@routes.get("/native-test/monitor-counts")
+async def monitor_counts(request):
+    return web.json_response(request.app["monitor_counts"])
 
 @routes.get("/native-test/sizes")
 async def sizes(request):
@@ -246,6 +253,7 @@ async def reverse_proxy(request):
 async def main():
     app = web.Application(middlewares=[authorize])
     app["sizes"] = []
+    app["monitor_counts"] = {"gpu":0, "system":0, "disk":0}
     app["history"] = {}
     app.add_routes(routes)
     runner = web.AppRunner(app)

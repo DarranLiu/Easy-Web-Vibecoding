@@ -446,7 +446,7 @@ async function loadGpu(force = false) {
   if (!config || targetNow() || gpuBusy===generation) return;
   if(gpuState?.generation!==generation)gpuState={generation,rows:[],at:0,retryAt:0,failures:0,message:""};
   const state=gpuState, seq=generation;
-  if(!force && Date.now()<state.retryAt)return;
+  if(!force && (Date.now()<state.retryAt || (!state.failures && state.at && Date.now()-state.at<2000)))return;
   gpuBusy=seq;
   try {
     const data=await read("gpu","",force);

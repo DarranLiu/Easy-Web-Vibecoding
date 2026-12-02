@@ -17,6 +17,7 @@ const workbench = (() => {
   ];
   let hosts=stored("hosts",initial), activeHost=hosts[0]?.id, filter="all", editing=null, waitingProfile=null;
   let grid=stored("host-grid",false), sortAsc=true, metricTab="overview", contextKey=null, epoch=0, busy=null;
+  let missingSystem=null;
   let systemMissing=false, systemStamp="", gpuStamp="", sampleHint="尚无采样";
   let diskCache=null, diskStamp="", systemDisk=null;
   let lastSample=null, history={}, pathHistory=[], backNavigation=false, directoryReady=false, currentScreen="hosts";
@@ -28,6 +29,7 @@ const workbench = (() => {
   const byId=id=>hosts.find(h=>h.id===id);
   const persist=()=>save("hosts",hosts);
   function page(name) {
+    const returning=name==="desk" && currentScreen!==name;
     currentScreen=name;
     $("tasks-page").hidden=name!=="tasks";$("nav-tasks").classList.toggle("active",name==="tasks");
     $("desk").hidden=name!=="desk";$("host-page").hidden=name!=="hosts";
@@ -35,6 +37,7 @@ const workbench = (() => {
     if(name==="hosts") renderHosts();
     else if(name==="tasks")void taskBoard.refresh();
     else for(const t of tabs.values())if(!t.surface.hidden)scheduleFit(t);
+    if(returning)queueMicrotask(()=>refresh());
   }
   function listFilter(id,title,count,where,symbol) {
     const b=button("",()=>{filter=id;renderHosts();},filter===id?"active":"");
@@ -150,7 +153,7 @@ const workbench = (() => {
   wire("toggle-files",()=>openFiles(!visibleFiles));wire("close-files",()=>openFiles(false));
   wire("toggle-monitor",()=>openMonitor(!visibleMonitor));wire("close-monitor",()=>openMonitor(false));
   for(const id of ["nav-files","footer-files"])wire(id,()=>{page("desk");openFiles(true);});
-  wire("nav-monitor",()=>{page("desk");openMonitor(true);});wire("footer-gpu",()=>{page("desk");openMonitor(true);metricPage("gpu");});
+  wire("nav-monitor",()=>{page("desk");openMonitor(true);});wire("footer-gpu",()=>{page("desk");metricPage("gpu");openMonitor(true);});
   wire("expand-files",()=>{fileHeight=fileHeight>=65?38:72;save("file-height",fileHeight);docks();});
   function resizer(id,vertical) {
     const el=$(id), bounds=()=>document.querySelector(vertical?"#working":".docks").getBoundingClientRect();
@@ -219,7 +222,8 @@ const workbench = (() => {
     $("metric-os").textContent=t?.s.profile?protocol(t.s.profile):config?"Easy 工作区":"等待连接";
     const checking=!!t?.s.deployment;
     if(diskCache?.generation!==generation)diskCache=null;
-    systemDisk=null; diskStamp=""; systemMissing=false; systemStamp=gpuStamp=""; sampleHint=checking?"服务检测标签":"尚无采样"; metricPage(metricTab);
+    if(missingSystem?.generation!==generation)missingSystem=null;
+    systemDisk=null; diskStamp=""; systemMissing=!t?.s.native && !!missingSystem; systemStamp=gpuStamp=""; sampleHint=checking?"服务检测标签":"尚无采样"; metricPage(metricTab);
     const waiting=checking?"切换到主 SSH 标签或连接 Easy 工作区后可查看。":t||config?"读取中…":"连接后显示数据";
     for(const id of ["files","system-cards","gpu","disk-cards"])$(id).replaceChildren(empty(waiting));
     panelState(); if(!t?.s.deployment)renderGpu();
@@ -234,8 +238,7 @@ const workbench = (() => {
   }
   for(const b of $("monitor-tabs").children)b.onclick=()=>{
     metricPage(b.dataset.metric);
-    if(metricTab==="disk" && config && !targetNow())void loadDisks();
-    if(metricTab==="gpu" && config && !targetNow())void loadGpu();
+    void refresh();
   };
   const num=Number.isFinite, percent=v=>num(v)?v.toFixed(1)+"%":"—";
   function bytes(n){if(!num(n))return "—";const units=["B","KiB","MiB","GiB","TiB"];let i=0;
@@ -358,23 +361,48 @@ const workbench = (() => {
     if(targetNow() || diskCache?.missing)renderDisks();else metricPage(metricTab);
     lastSample=d;
   }
+  function monitorVisible(){
+    return visibleMonitor && currentScreen==="desk" && !document.hidden;
+  }
   async function refresh(force=false){
-    if(tabs.get(selected)?.s.deployment || (!targetNow()&&!config))return;const id=epoch;
-    if(!targetNow()){if(metricTab!=="disk")void loadGpu(force);void loadDisks(force);}
+    if(!monitorVisible() || tabs.get(selected)?.s.deployment || (!targetNow()&&!config))return;
+    const id=epoch;
+    if(!targetNow()){
+      if(metricTab==="gpu"){await loadGpu(force);return;}
+      if(metricTab==="disk"){
+        await loadDisks(force);
+        if(id!==epoch || !monitorVisible() || metricTab!=="disk" || !diskCache?.missing)return;
+      }
+      if(!force && missingSystem?.generation===generation && Date.now()<missingSystem.retryAt){
+        systemMissing=true;systemStamp="服务未提供系统采样";
+        if(metricTab==="disk")renderDisks();
+        else{
+          if(!$("system-cards").querySelector(".capability-note"))$("system-cards").replaceChildren(make("p","capability-note","系统指标不可用 · GPU 监控"));
+          metricPage(metricTab);await loadGpu();
+        }
+        return;
+      }
+    }
     if(busy===id)return;busy=id;
-    try{const data=await invoke("sample",{target:targetNow()});if(id===epoch)displaySample(data);}
+    try{const data=await invoke("sample",{target:targetNow()});if(id===epoch){
+      if(!targetNow())missingSystem=null;
+      displaySample(data);
+    }}
     catch(e){if(id===epoch){
       const msg=errorText(e); systemMissing=!targetNow() && /\b404\b/.test(msg);
+      if(!targetNow())missingSystem=systemMissing?{generation,retryAt:Date.now()+60000}:null;
       systemStamp=systemMissing?"服务未提供系统采样":"系统采样失败";
       $("system-cards").replaceChildren(make("p",systemMissing?"capability-note":"error",systemMissing?"系统指标不可用 · GPU 监控":msg));
       systemDisk=null;
       if(targetNow() || diskCache?.missing)renderDisks();
       if(targetNow()){$("gpu").replaceChildren(empty(msg));gpuStamp="GPU 获取失败";}
       metricPage(metricTab);
+      if(systemMissing && metricTab==="overview" && monitorVisible())void loadGpu(force);
     }}
     finally{if(busy===id)busy=null;}
   }
-  setInterval(()=>{if(currentScreen==="desk"&&!document.hidden&&visibleMonitor)void refresh();},5000);
+  setInterval(()=>void refresh(),5000);
+  document.addEventListener("visibilitychange",()=>{if(monitorVisible())void refresh();});
   function tools(title,...children){$("tools-title").textContent=title;$("tools-body").replaceChildren(...children);show("tools-dialog");}
   function notes(){const field=make("textarea");field.value=stored("notes","");field.placeholder="记下项目路径、运行参数或排查记录";field.setAttribute("aria-label","本机笔记");
     field.oninput=()=>save("notes",field.value);tools("笔记",field);field.focus();}

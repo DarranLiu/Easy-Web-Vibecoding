@@ -112,8 +112,9 @@ async function run() {
     await fill("token","invalid"); await click("login");
     await wait("document.getElementById('login-error').textContent.includes('401')","reject invalid token");
     await fill("token",token); await click("login");
-    await wait("document.querySelector('#sessions .session') && document.querySelectorAll('.gpu-card').length===2","authenticated workspace");
+    await wait("document.querySelector('#sessions .session') && document.querySelectorAll('#system-cards .metric-card').length===4","authenticated system overview");
     await click("footer-gpu");
+    await wait("document.querySelectorAll('.gpu-card').length===2","GPU view starts sampling immediately");
     assert.ok((await js("document.getElementById('gpu').innerText")).includes("采样超时"));
     await js("document.querySelector('#sessions .session').click()");
     const terminalText="Array.from({length:tabs.get(selected).term.rows},(_,i)=>tabs.get(selected).term.buffer.active.getLine(i)?.translateToString(true)).join(' ')";
@@ -122,6 +123,15 @@ async function run() {
     await wait(terminalText+".includes('echo 训练任务')","native terminal input round trip");
     const rows=await fetch("http://127.0.0.1:"+port+"/api/login",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({token})});
     const cookie=rows.headers.get("set-cookie").split(";")[0];
+    const counts=async()=>(await fetch("http://127.0.0.1:"+port+"/native-test/monitor-counts",{headers:{cookie}})).json();
+    const gpuBefore=await counts();
+    await js("workbench.refresh(true)");
+    const gpuAfter=await counts();
+    assert.ok(gpuAfter.gpu>gpuBefore.gpu && gpuBefore.system===gpuAfter.system && gpuAfter.disk===0,"GPU refresh requests only GPU sampling");
+    await click("close-monitor");await wait("$('monitor-panel').hidden","monitor closed");
+    await js("workbench.refresh(true)");
+    assert.deepEqual(await counts(),gpuAfter,"closed monitor issues no sampling requests");
+    await click("footer-gpu");
     assert.ok((await (await fetch("http://127.0.0.1:"+port+"/native-test/sizes",{headers:{cookie}})).json()).length,"server received terminal geometry");
     await js("[...document.querySelectorAll('.file-row')].find(b=>b.innerText.includes('日志')).dispatchEvent(new MouseEvent('dblclick'))");
     await wait("document.getElementById('preview').textContent==='epoch 17 · 完成'","encoded text preview path");
@@ -216,6 +226,9 @@ async function run() {
     await wait(readableFiles+" && "+fits+" && document.documentElement.scrollWidth<=innerWidth","minimum window at high DPI keeps files and terminals usable");
     await cdp.call("Emulation.setDeviceMetricsOverride",{width:1200,height:820,deviceScaleFactor:1.5,mobile:false});
     await wait(fits+" && "+readableFiles,"restore wide docks");
+    const legacyBefore=await counts();
+    await js("workbench.refresh()");
+    assert.equal((await counts()).system,legacyBefore.system,"legacy overview backs off after a missing system endpoint");
     const crowdedShot=await cdp.call("Page.captureScreenshot",{format:"png"});
     await fs.writeFile(path.resolve(__dirname,"../workspace-preview.png"),Buffer.from(crowdedShot.data,"base64"));
     await js("document.querySelector('[data-metric=disk]').click()");
