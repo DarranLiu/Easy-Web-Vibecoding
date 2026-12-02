@@ -728,7 +728,8 @@ class RestartOfflineTests(unittest.TestCase):
     def test_tools_and_failed_launch_do_not_lose_last_verified_history(self):
         tab = self.launch("codex")
         before = sessions.load("fixture")
-        self.assertEqual(sessions.load("fixture", suffix=".saved.json")["session_id"], before["session_id"])
+        # The launcher writes the live record first and the verified recovery record next.
+        self.wait(lambda: sessions.load("fixture", suffix=".saved.json").get("session_id") == before["session_id"])
         for args in (["doctor"], ["-c", "example=true", "update"], ["archive"], ["apply", "task-id"]):
             self.assertFalse(sessions.interactive("codex", args))
         self.tmux(["send-keys", "-t", "cc_fixture", "C-c"])
