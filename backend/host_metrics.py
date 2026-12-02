@@ -28,7 +28,7 @@ def snapshot(include_gpu=False):
     data = {"host": os.uname().nodename, "os": os.uname().sysname, "cores": os.cpu_count(),
             "time": time.time(), "cpu_ticks": sum(ticks), "idle_ticks": sum(ticks[3:5]),
             "memory_total": mem.get("MemTotal"), "memory_available": mem.get("MemAvailable"),
-            "rx": net_rx, "tx": net_tx, "disk_total": disk.total, "disk_used": disk.used}
+            "rx": net_rx, "tx": net_tx, "disk_total": disk.total, "disk_used": disk.used, "disk_available": disk.free}
     if include_gpu:
         cards = []
         cmd = ["nvidia-smi","--query-gpu=index,name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw","--format=csv,noheader,nounits"]

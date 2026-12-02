@@ -18,6 +18,7 @@ const workbench = (() => {
   let hosts=stored("hosts",initial), activeHost=hosts[0]?.id, filter="all", editing=null, waitingProfile=null;
   let grid=stored("host-grid",false), sortAsc=true, metricTab="overview", contextKey=null, epoch=0, busy=null;
   let systemMissing=false, systemStamp="", gpuStamp="", sampleHint="尚无采样";
+  let diskCache=null, diskStamp="", systemDisk=null;
   let lastSample=null, history={}, pathHistory=[], backNavigation=false, directoryReady=false, currentScreen="hosts";
   let visibleFiles=stored("files-open",true), visibleMonitor=stored("monitor-open",true);
   let fileHeight=stored("file-height",38), monitorWidth=stored("monitor-width",28), editOp=null;
@@ -217,7 +218,8 @@ const workbench = (() => {
     status(t?.note || (config ? "已连接 · "+host : "尚未连接"));
     $("metric-os").textContent=t?.s.profile?protocol(t.s.profile):config?"Easy 工作区":"等待连接";
     const checking=!!t?.s.deployment;
-    systemMissing=false; systemStamp=gpuStamp=""; sampleHint=checking?"服务检测标签":"尚无采样"; metricPage(metricTab);
+    if(diskCache?.generation!==generation)diskCache=null;
+    systemDisk=null; diskStamp=""; systemMissing=false; systemStamp=gpuStamp=""; sampleHint=checking?"服务检测标签":"尚无采样"; metricPage(metricTab);
     const waiting=checking?"切换到主 SSH 标签或连接 Easy 工作区后可查看。":t||config?"读取中…":"连接后显示数据";
     for(const id of ["files","system-cards","gpu","disk-cards"])$(id).replaceChildren(empty(waiting));
     panelState();
@@ -227,9 +229,13 @@ const workbench = (() => {
     metricTab=tab;for(const b of $("monitor-tabs").children)b.classList.toggle("active",b.dataset.metric===tab);
     const showFallback=tab==="overview" && systemMissing;
     $("system-cards").hidden=tab!=="overview"; $("gpu").hidden=tab!=="gpu" && !showFallback; $("disk-cards").hidden=tab!=="disk";
-    $("sample").textContent=(tab==="gpu" || showFallback ? gpuStamp : systemStamp) || sampleHint;
+    const stamp=tab==="disk" ? diskStamp : tab==="gpu" || showFallback ? gpuStamp : systemStamp;
+    $("sample").textContent=stamp || sampleHint;
   }
-  for(const b of $("monitor-tabs").children)b.onclick=()=>metricPage(b.dataset.metric);
+  for(const b of $("monitor-tabs").children)b.onclick=()=>{
+    metricPage(b.dataset.metric);
+    if(metricTab==="disk" && config && !targetNow())void loadDisks();
+  };
   const num=Number.isFinite, percent=v=>num(v)?v.toFixed(1)+"%":"—";
   function bytes(n){if(!num(n))return "—";const units=["B","KiB","MiB","GiB","TiB"];let i=0;
     while(n>=1024&&i<units.length-1){n/=1024;i++;}return n.toFixed(i?1:0)+" "+units[i];}
@@ -248,6 +254,83 @@ const workbench = (() => {
     return node;
   }
   const sampleTime=()=>new Date().toLocaleTimeString("zh-CN",{hour12:false});
+  function volumeCard(mount,current=false){
+    const pct=num(mount.used) && mount.size>0 ? 100*mount.used/mount.size : null;
+    const node=card(mount.target,percent(pct));
+    node.classList.add("volume-card");
+    node.querySelector("header span").title=mount.target;
+    if(current)node.append(make("small","volume-current","当前工作目录所在盘"));
+    if(num(pct)){
+      const bar=make("progress"); bar.max=100; bar.value=Math.max(0,Math.min(100,pct));
+      bar.setAttribute("aria-label","磁盘使用率"); node.append(bar);
+    }
+    const values=make("dl","volume-sizes");
+    for(const [label,value] of [["总量",mount.size],["已用",mount.used],["可用",mount.avail]]){
+      values.append(make("dt","",label),make("dd","",bytes(value)));
+    }
+    node.append(values);
+    const source=[mount.source,mount.fstype].filter(Boolean).join(" · ");
+    if(source)node.append(make("small","volume-source",source));
+    return node;
+  }
+  function diskHost(host,cwd){
+    const section=make("section","disk-host");
+    section.append(make("h3","",host.name || host.addr || "主机"));
+    if(!host.ok){section.append(make("p","error",host.error || "磁盘采样失败"));return section;}
+    const mounts=Array.isArray(host.mounts)?host.mounts.filter(m=>typeof m?.target==="string" && m.target):[];
+    const current=host.addr==="local" && cwd?.startsWith("/") ? mounts.filter(m=>
+      m.target===cwd || cwd.startsWith(m.target.replace(/\/$/,"")+"/")
+    ).sort((a,b)=>b.target.length-a.target.length)[0] : null;
+    if(current)section.append(volumeCard(current,true));
+    for(const m of mounts)if(m!==current)section.append(volumeCard(m));
+    if(!mounts.length)section.append(empty("此主机未返回可显示的挂载点。"));
+    return section;
+  }
+  function renderDisks(){
+    const list=$("disk-cards"), state=diskCache, native=!!targetNow();
+    if(native || state?.missing){
+      if(systemDisk){
+        list.replaceChildren(volumeCard(systemDisk));
+        diskStamp=systemStamp;
+      }else{
+        const hint=systemMissing?"此版本服务未提供存储或系统指标。":systemStamp.startsWith("最近采样")?"系统采样未返回磁盘容量。":systemStamp || "正在读取系统盘…";
+        list.replaceChildren(empty(hint));
+        diskStamp=systemStamp;
+      }
+    }else if(state?.hosts){
+      const cwd=tabs.get(selected)?.s.cwd || config?.defaultDir;
+      const nodes=state.hosts.map(host=>diskHost(host,cwd));
+      list.replaceChildren(...(nodes.length?nodes:[empty("服务端没有配置存储监控主机。")]));
+      diskStamp=state.stamp;
+    }else{
+      list.replaceChildren(empty(state?.error || "正在读取磁盘…"));
+      diskStamp=state?.error?"存储获取失败":"正在读取磁盘…";
+    }
+    metricPage(metricTab);
+  }
+  async function loadDisks(force=false){
+    if(!config || targetNow() || !visibleMonitor || metricTab!=="disk")return;
+    if(diskCache?.generation!==generation)diskCache={generation,checked:0};
+    const state=diskCache;
+    if(state.pending || (!force && Date.now()-state.checked<60000)){
+      if(!state.rendered || state.rendered!==epoch){renderDisks();state.rendered=epoch;}
+      return;
+    }
+    state.pending=true;
+    try{
+      const data=await read("disk");
+      if(!Array.isArray(data?.hosts))throw Error("无法识别服务返回的存储数据。");
+      state.hosts=data.hosts;state.missing=false;state.error="";
+      state.stamp="存储最近获取 "+sampleTime();
+    }catch(err){
+      state.error=errorText(err);state.missing=/\b404\b/.test(state.error);state.hosts=null;
+    }finally{
+      state.checked=Date.now();state.pending=false;
+      if(state===diskCache && state.generation===generation && !targetNow() && config){
+        renderDisks(); state.rendered=epoch;
+      }
+    }
+  }
   function gpuSample(ok){
     gpuStamp=ok?"GPU 最近获取 "+sampleTime():"GPU 获取失败";
     metricPage(metricTab);
@@ -265,25 +348,26 @@ const workbench = (() => {
       card("内存",percent(mem),bytes(num(mem)?d.memory_total-d.memory_available:null)+" / "+bytes(d.memory_total),"memory",mem,"#a095de"),
       card("网络接收",num(rx)?bytes(rx)+"/s":"—","累计 "+bytes(d.rx),"rx",rx,"#6aa9ba"),
       card("网络发送",num(tx)?bytes(tx)+"/s":"—","累计 "+bytes(d.tx),"tx",tx,"#83b998"));
-    const diskPct=d.disk_total>0?100*d.disk_used/d.disk_total:null;
-    $("disk-cards").replaceChildren(card("系统盘",percent(diskPct),bytes(d.disk_used)+" / "+bytes(d.disk_total),"disk",diskPct,"#bba16e"));
+    systemDisk=d.disk_total>0?{target:"系统盘",size:d.disk_total,used:d.disk_used,avail:d.disk_available}:null;
     if(targetNow()) {
       const expanded=new Set([...$("gpu").querySelectorAll("details[open]")].map(n=>n.dataset.key));
       $("gpu").replaceChildren(...(d.gpu?.hosts?.map(h=>gpuHost(h,expanded)) || [empty("主机尚未提供 GPU 指标。")]));
     }
     systemStamp="最近采样 "+sampleTime(); if(targetNow())gpuStamp=systemStamp;
-    metricPage(metricTab); lastSample=d;
+    if(targetNow() || diskCache?.missing)renderDisks();else metricPage(metricTab);
+    lastSample=d;
   }
   async function refresh(force=false){
     if(tabs.get(selected)?.s.deployment || (!targetNow()&&!config))return;const id=epoch;
-    if(!targetNow())void loadGpu(force);
+    if(!targetNow()){void loadGpu(force);void loadDisks(force);}
     if(busy===id)return;busy=id;
     try{const data=await invoke("sample",{target:targetNow()});if(id===epoch)displaySample(data);}
     catch(e){if(id===epoch){
       const msg=errorText(e); systemMissing=!targetNow() && /\b404\b/.test(msg);
       systemStamp=systemMissing?"服务未提供系统采样":"系统采样失败";
       $("system-cards").replaceChildren(make("p",systemMissing?"capability-note":"error",systemMissing?"系统指标不可用 · GPU 监控":msg));
-      $("disk-cards").replaceChildren(empty(systemMissing?"此服务未提供磁盘指标。":msg));
+      systemDisk=null;
+      if(targetNow() || diskCache?.missing)renderDisks();
       if(targetNow()){$("gpu").replaceChildren(empty(msg));gpuStamp="GPU 获取失败";}
       metricPage(metricTab);
     }}

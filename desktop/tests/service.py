@@ -130,6 +130,19 @@ async def preview(request):
         raise web.HTTPNotFound()
     return web.json_response({"text": "epoch 17 · 完成", "encoding": "utf-8", "truncated": False, "size": 128})
 
+@routes.get("/api/disk")
+async def disk(request):
+    if (Path(sys.argv[1]) / "no-disk-api").exists():
+        raise web.HTTPNotFound()
+    gib = 1024 ** 3
+    def mount(target, size, used, avail):
+        return {"target":target, "source":"fixture", "fstype":"ext4",
+                "size":size*gib, "used":used*gib, "avail":avail*gib}
+    return web.json_response({"hosts":[
+        {"name":"研究节点", "addr":"local", "ok":True, "mounts":[
+            mount("/",256,64,180),mount("/project",128,32,92),mount("/projects",2048,1024,960)]},
+        {"name":"备用节点", "addr":"fixture-peer", "ok":False, "error":"采样超时"}]})
+
 @routes.get("/api/system")
 async def system(request):
     import time
@@ -137,7 +150,7 @@ async def system(request):
         raise web.HTTPNotFound()
     return web.json_response({"host":"vision-node","os":"Linux","cores":32,"time":time.time(),"cpu":12.5,
         "memory_total":137438953472,"memory_available":89764816486,"rx":12000000,"tx":6500000,
-        "disk_total":1099511627776,"disk_used":329853488332})
+        "disk_total":1099511627776,"disk_used":329853488332,"disk_available":659706976665})
 
 @routes.get("/api/gpu")
 async def gpu(request):

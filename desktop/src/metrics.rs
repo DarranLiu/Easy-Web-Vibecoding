@@ -57,7 +57,7 @@ pub async fn sample(target:Option<Target>,state:Desktop<'_>)->Result<Value>{
                 "memory_total":system.total_memory(),"memory_available":system.available_memory(),
                 "rx":networks.values().map(|n|n.total_received()).sum::<u64>(),
                 "tx":networks.values().map(|n|n.total_transmitted()).sum::<u64>(),
-                "disk_total":disk.map(|d|d.total_space()),"disk_used":disk.map(|d|d.total_space()-d.available_space())})
+                "disk_total":disk.map(|d|d.total_space()),"disk_available":disk.map(|d|d.available_space()),"disk_used":disk.map(|d|d.total_space()-d.available_space())})
         });
         let (snapshot, gpu) = tokio::join!(counters, local_gpu());
         let mut data = snapshot.map_err(|e|e.to_string())?;

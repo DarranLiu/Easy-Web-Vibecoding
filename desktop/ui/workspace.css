@@ -164,6 +164,15 @@ footer button {flex:none}
 .metric-card header,.pair,.gpu-title {display:flex;align-items:center;justify-content:space-between;gap:7px}
 .metric-card header span,.pair span,.gpu-extra,.gpu-proc,summary,.metric-card small {color:var(--quiet);font-size:11px}
 .metric-card header b {font-size:15px;font-weight:600}
+.disk-host h3 {font-size:12px;font-weight:600;margin:12px 0 6px;overflow-wrap:anywhere}
+.volume-card header span {overflow-wrap:anywhere;color:var(--ink);font-size:13px}
+.volume-card header b {flex:none}
+.volume-current {display:block}
+.volume-card progress {margin:8px 0}
+.volume-sizes {display:grid;grid-template-columns:1fr auto;gap:2px 8px;margin:4px 0;font-size:12px}
+.volume-sizes dt {color:var(--quiet)}
+.volume-sizes dd {margin:0;text-align:right;font-variant-numeric:tabular-nums}
+.volume-source {display:block;margin-top:5px;overflow-wrap:anywhere}
 .metric-card canvas {width:100%;height:25px;display:block;margin-top:5px}
 .gpu-host>.host-head {font-size:11px;margin:10px 0 6px;color:var(--quiet)}
 .gpu-title {justify-content:flex-start;margin-bottom:9px;font-size:12px}
