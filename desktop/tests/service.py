@@ -190,6 +190,9 @@ async def terminal(request):
         if packet.type == web.WSMsgType.TEXT:
             msg = packet.json()
             if msg["type"] == "input":
+                if msg["data"] == "DESKTOP_FIXTURE_CLOSE_SOCKET":
+                    await socket.close()
+                    return socket
                 if msg["data"] == "DESKTOP_FIXTURE_REDRAW":
                     # One TUI status row rewritten repeatedly, plus two legitimate identical log lines.
                     frame = b"\x1b[2J\x1b[H" + ("\x1b[2;1H\x1b[2K旧状态" * 6).encode()
@@ -206,12 +209,28 @@ async def terminal(request):
 async def monitor_counts(request):
     return web.json_response(request.app["monitor_counts"])
 
+@routes.get("/native-test/session-reads")
+async def session_reads(request):
+    return web.json_response(request.app["session_counts"]["reads"])
+
 @routes.get("/native-test/sizes")
 async def sizes(request):
     return web.json_response(request.app["sizes"])
 
 async def reverse_proxy(request):
     """Strip a deployment prefix and forward HTTP and WebSocket traffic."""
+    if request.method == "GET" and request.path.endswith("/api/sessions"):
+        request.app["session_counts"]["reads"] += 1
+        profile = Path(sys.argv[1])
+        if (profile / "sessions-drop").exists():
+            request.transport.abort()
+            return web.Response(status=503)
+        if (profile / "sessions-forbidden").exists():
+            return web.Response(status=403)
+        if (profile / "sessions-hold").exists():
+            (profile / "sessions-holding").touch()
+            while (profile / "sessions-hold").exists():
+                await asyncio.sleep(0.05)
     if request.path.endswith("/api/gpu"):
         if (Path(sys.argv[1]) / "gpu-network-drop").exists():
             request.transport.abort()
@@ -253,6 +272,7 @@ async def reverse_proxy(request):
 async def main():
     app = web.Application(middlewares=[authorize])
     app["sizes"] = []
+    app["session_counts"] = {"reads":0}
     app["monitor_counts"] = {"gpu":0, "system":0, "disk":0}
     app["history"] = {}
     app.add_routes(routes)
@@ -266,6 +286,7 @@ async def main():
     if lan is None:
         raise RuntimeError("A private IPv4 interface is required to verify LAN login")
     proxy = web.Application()
+    proxy["session_counts"] = app["session_counts"]
     proxy["origin"] = f"http://127.0.0.1:{port}"
     async with ClientSession(cookie_jar=DummyCookieJar()) as client:
         proxy["client"] = client

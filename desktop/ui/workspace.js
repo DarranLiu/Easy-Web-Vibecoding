@@ -12,6 +12,7 @@ let generation = 0, config = null, sessions = [], selected = null;
 let splitPair = null, layoutKind = "cols";
 let folder = "", parent = null, fileSeq = 0, previewSeq = 0;
 let gpuBusy = null, gpuState = null, sessionsSeq = 0;
+let sessionPoll = null;
 const read = (resource, path = "", refresh = false) => invoke("read_resource", {resource, path, refresh});
 const status = message => { $("status").title = $("status").textContent = String(message); };
 const empty = message => make("p", "empty", message);
@@ -47,7 +48,7 @@ function clearWorkspace() {
   generation++;
   config = null; window.webLayouts?.reset();
   for (const tab of [...tabs.values()]) if (!tab.s.native) disposeTab(tab);
-  sessions = []; sessionsSeq++; gpuBusy = null; gpuState = null;
+  sessions = []; sessionsSeq++; sessionPoll = null; gpuBusy = null; gpuState = null;
   selected = tabs.has(selected) ? selected : [...tabs.keys()].at(-1) || null;
   workbench.context(tabs.get(selected),true);
   renderSessions(); renderTabs(); panelState();
@@ -89,34 +90,81 @@ $("create-form").addEventListener("submit", async e => {
   try {
     const tab = await invoke("new_session", {kind:$("kind").value,cwd:$("cwd").value});
     if (seq !== generation) return;
-    $("new-dialog").close(); openTab(tab); void loadSessions();
+    sessionsSeq++;
+    $("new-dialog").close(); openTab(tab); void loadSessions(true);
   } catch (err) { if (seq === generation) $("create-error").textContent = errorText(err); }
   finally { $("create").disabled = false; }
 });
 
-async function loadSessions() {
+function sessionPollState() {
+  if (sessionPoll?.generation !== generation) {
+    sessionPoll = {generation, pending:null, lastSuccess:0, failures:0, retryAt:0, issue:"", denied:false};
+  }
+  return sessionPoll;
+}
+function acceptSessionList(items) {
+  if (!Array.isArray(items) || !items.every(s => s && typeof s.id === "string" && typeof s.alive === "boolean")) {
+    throw Error("服务返回的会话列表格式异常。");
+  }
+  sessions = items;
+  Object.assign(sessionPollState(), {lastSuccess:Date.now(), failures:0, retryAt:0, issue:"", denied:false});
+}
+function loadSessions(force = false) {
   if (!config) return;
-  const id = ++sessionsSeq, seq = generation;
+  const state = sessionPollState(), revision = sessionsSeq;
+  if (state.pending?.revision === revision) return state.pending.promise;
+  if (!force && Date.now() < state.retryAt) return;
+  const pending = {revision};
+  state.pending = pending;
+  pending.promise = refreshSessionList(state, revision).finally(() => {
+    if (state.pending === pending) state.pending = null;
+  });
+  return pending.promise;
+}
+async function refreshSessionList(state, revision) {
   try {
     const data = await read("sessions");
-    if (id !== sessionsSeq || seq !== generation) return;
-    sessions = data.sessions || [];
+    if (generation !== state.generation || sessionsSeq !== revision) return;
+    acceptSessionList(data?.sessions);
     for (const t of tabs.values()) {
       if (t.s.native) continue;
       const updated = sessions.find(s => s.id === t.s.id);
       if (updated) t.s = updated;
       if (!updated || !updated.alive) {
         t.s.alive = false; clearTimeout(t.retry);
-        if (!t.ready) t.note = "会话已停止";
+        if (!t.ready) {
+          if (t.note !== "会话已停止" && selected === t.s.id) status("会话已停止");
+          t.note = "会话已停止";
+        }
       }
     }
     renderSessions(); renderTabs();
-  } catch (e) { if (id === sessionsSeq && seq === generation) status(errorText(e)); }
+  } catch (e) {
+    if (generation !== state.generation || sessionsSeq !== revision) return;
+    const reason = errorText(e);
+    state.denied ||= /\bHTTP (401|403)\b/.test(reason);
+    state.issue = state.denied ? "会话列表访问被拒绝，请检查登录状态或访问权限。" : "会话列表刷新失败 · " + reason;
+    state.failures++;
+    state.retryAt = Date.now() + Math.min(60000, 10000 * 2 ** Math.min(3, state.failures - 1));
+    renderSessions();
+  }
 }
 function renderSessions() {
-  const list = $("sessions");
+  const list = $("sessions"), notice = $("session-list-status");
+  const state = config ? sessionPollState() : null;
+  let message = state?.issue || "";
+  if (message && !state.denied) {
+    if (state.lastSuccess) message += " · 上次成功 " + new Date(state.lastSuccess).toLocaleTimeString();
+    message += " · 将自动重试";
+  }
+  if (notice.textContent !== message) notice.textContent = message;
+  notice.hidden = !message;
   list.replaceChildren();
-  if (!sessions.length && config) { list.append(empty("当前没有会话。")); return; }
+  if (!state || state.denied) return;
+  if (!sessions.length) {
+    if (state.lastSuccess || !message) list.append(empty(state.lastSuccess ? "当前没有会话。" : "正在读取会话…"));
+    return;
+  }
   for (const s of sessions) {
     const b = make("button","session" + (s.id === selected ? " current":""));
     b.disabled = !s.alive; b.title = (s.cwd || "") + (s.alive ? "" : " · 已停止");
@@ -290,6 +338,7 @@ function connectTab(t) {
     t.ready = false; t.key = null;
     if (t.s.native) { if(t.s.deployment) desktopDeploy.finished(t); t.s.alive = false; if (t.note.startsWith("已连接")) t.note = "终端已退出"; }
     else if (t.s.alive) {
+      if (t.note.startsWith("已连接")) t.note = "终端连接已关闭";
       t.note += " · 正在重连";
       t.retry = setTimeout(() => {
         if (tabs.get(t.s.id) !== t || !t.s.alive) return;
@@ -480,7 +529,7 @@ action("terminal-repaint",()=>{
   const t=tabs.get(selected);
   if(t?.ready && t.s.alive && !t.s.native)void invoke("detach",{key:t.key}).catch(e=>status(errorText(e)));
 });
-action("session-refresh",loadSessions); action("gpu-refresh",()=>workbench.refresh(true));
+action("session-refresh",()=>loadSessions(true)); action("gpu-refresh",()=>workbench.refresh(true));
 action("file-refresh",()=>loadFiles(folder)); action("up",()=>{ if(parent!==null) void loadFiles(parent); });
 function setLayout(kind,count) {
   if (tabs.size<count || !tabs.has(selected)) return;

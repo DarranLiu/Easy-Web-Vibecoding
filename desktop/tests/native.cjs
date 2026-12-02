@@ -35,6 +35,51 @@ async function devtools(url) {
   };
   return {call,evaluate,close:()=>ws.close()};
 }
+async function testSessionPolling({js, wait, click, profile, port, cookie, terminalText}) {
+  const reads = async () => (await fetch("http://127.0.0.1:"+port+"/native-test/session-reads",{headers:{cookie}})).json();
+  const marker = name => path.join(profile,"sessions-"+name);
+  const key = await js("tabs.get(selected).key");
+  const healthyStatus = await js("$('status').textContent");
+  const cachedRows = await js("$('sessions').childElementCount");
+
+  await fs.writeFile(marker("hold"),"1");
+  await js("void loadSessions(true)");
+  await until(()=>fs.access(marker("holding")).then(()=>true,()=>false),"list request reaches the slow endpoint");
+  // Let the ten-second timer fire while the same request is still pending.
+  const heldReads = await reads();
+  assert.equal(await js("loadSessions(true) === loadSessions()"),true);
+  await delay(10500);
+  assert.equal(await reads(),heldReads,"a slow list request is shared across polling ticks");
+  const beforeCompletion = await js("sessionPoll.lastSuccess");
+  await fs.unlink(marker("hold"));
+  await wait("!sessionPoll.pending && sessionPoll.lastSuccess > "+beforeCompletion,"slow list result is applied");
+
+  await fs.writeFile(marker("drop"),"1");
+  await js("loadSessions(true)");
+  await wait("!$('session-list-status').hidden && $('session-list-status').textContent.includes('上次成功')","dropped HTTP response leaves a scoped stale-list notice");
+  assert.equal(await js("$('sessions').childElementCount"),cachedRows);
+  assert.equal(await js("$('status').textContent"),healthyStatus);
+  assert.equal(await js("tabs.get(selected).key"),key);
+  await js("send(tabs.get(selected),{type:'input',data:'poll-link-alive'})");
+  await wait(terminalText+".includes('poll-link-alive')","same terminal echoes input during HTTP failure");
+  const failedReads = await reads();
+  await js("loadSessions()");
+  assert.equal(await reads(),failedReads,"background retry observes backoff");
+
+  await js("send(tabs.get(selected),{type:'input',data:'DESKTOP_FIXTURE_CLOSE_SOCKET'})");
+  await wait("$('status').textContent.includes('正在重连')","real terminal disconnection remains visible");
+  await wait("tabs.get(selected)?.ready && tabs.get(selected).key !== "+JSON.stringify(key)+" && $('status').textContent.includes('已连接')","socket reconnects independently of the failing list");
+  await fs.unlink(marker("drop"));
+  await wait("$('session-list-status').hidden && $('sessions').childElementCount === "+cachedRows,"automatic list recovery clears the warning");
+
+  await fs.writeFile(marker("forbidden"),"1");
+  await click("footer-agents");
+  await wait("$('session-list-status').textContent.includes('访问被拒绝') && !$('sessions').childElementCount","permission failure hides cached list actions");
+  await fs.unlink(marker("forbidden"));
+  await click("session-refresh");
+  await wait("$('session-list-status').hidden && $('sessions').childElementCount === "+cachedRows,"manual retry immediately restores the list");
+  await js("document.querySelector('#session-dialog [data-close]').click()");
+}
 async function run() {
   const profile=await fs.mkdtemp(path.join(os.tmpdir(),"easy-vibe-webview-"));
   const service=spawn("python",["-u",path.join(__dirname,"service.py"),profile],{stdio:["ignore","pipe","inherit"],windowsHide:true});
@@ -123,6 +168,7 @@ async function run() {
     await wait(terminalText+".includes('echo 训练任务')","native terminal input round trip");
     const rows=await fetch("http://127.0.0.1:"+port+"/api/login",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({token})});
     const cookie=rows.headers.get("set-cookie").split(";")[0];
+    await testSessionPolling({js,wait,click,profile,port,cookie,terminalText});
     const counts=async()=>(await fetch("http://127.0.0.1:"+port+"/native-test/monitor-counts",{headers:{cookie}})).json();
     const gpuBefore=await counts();
     await js("workbench.refresh(true)");

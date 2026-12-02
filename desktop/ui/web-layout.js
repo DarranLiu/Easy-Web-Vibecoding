@@ -101,8 +101,8 @@ window.webLayouts = (() => {
       if (seq !== request || host !== generation) return;
       if (!result.available || result.device !== expected) throw Error(result.reason || "当前 Key 的布局绑定已变化。");
       const next = unpack(result.layout);
-      if (!Array.isArray(data.sessions)) throw Error("无法读取当前服务的会话。");
-      sessionsSeq++; sessions = data.sessions; screens = next;
+      acceptSessionList(data.sessions);
+      sessionsSeq++; screens = next; renderSessions();
       if ($("session-dialog").open) $("session-dialog").close();
       activate(next.find(s => s.id === result.layout.activeScreen) || next[0]);
       message = "已同步 " + screens.length + " 个屏幕。"; status(message);
