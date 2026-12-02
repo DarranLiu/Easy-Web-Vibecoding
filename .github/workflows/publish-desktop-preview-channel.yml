@@ -67,7 +67,7 @@ jobs:
           gh api "repos/$GH_REPO/actions/artifacts/$pics/zip" > screens.zip
           sum=$(jq -er '.artifacts[] | select(.name=="Desktop-preview") | .digest | sub("^sha256:";"")' artifacts.json)
           echo "$sum  screens.zip" | sha256sum --check
-          unzip -j screens.zip preview.png hosts-preview.png tasks-preview.png layout-preview.png workspace-preview.png
+          unzip -j screens.zip preview.png hosts-preview.png tasks-preview.png layout-preview.png workspace-preview.png storage-preview.png
       - name: Publish portable ZIP and update EXE
         id: publish
         run: |
@@ -78,16 +78,16 @@ jobs:
           {
             printf 'Windows x64 便携版。打开客户端底部「客户端更新」，下载后选择「安装并重启」。首次安装可下载 ZIP，解压后运行 easy-vibe-desktop.exe。\n\n'
             printf '### 此版修复\n\n'
-            printf '%s\n' '- 桌面标签保留可读宽度。多标签可横向滚动，也可从下拉列表按完整名称切换；网页屏幕保留当前焦点和滚动位置。' '- 文件数量移至面板标题，文件工具并排或换行。较小的历史高度也能显示文件列表，长路径优先保留目录末尾。' '- 概览在旧服务缺少系统接口时展示已有的 GPU 数据。存储与 GPU 各自显示采样状态，后台 SSH 检测结果归属原标签。' '- 三窗和四窗随视口重新计算终端尺寸，工具栏可调字号，支持桌面及网页版外观。'
+            printf '%s\n' '- 存储按主机列出各挂载点的使用率、总量、已用和可用空间，优先显示当前工作目录匹配的磁盘。支持提供独立磁盘接口的旧 Easy 服务。' '- GPU 请求中断时保留上次成功的数据和时间，连接恢复后自动更新。监控面板右上角可以立即重试。'
             printf '\nEasy 远端会话可在更新重启后重新登录接回。本机 PowerShell 和直接 SSH 终端会随客户端退出。\n\n'
             printf '[构建与 Windows 窗口回归](https://github.com/%s/actions/runs/%s) · ZIP SHA-256 `%s`\n\n' "$GH_REPO" "$RUN" "$EXPECTED"
-            printf '![三窗、文件与 GPU 概览（测试数据）](https://github.com/%s/releases/download/%s/workspace-preview.png)\n\n' "$GH_REPO" "$tag"
+            printf '![存储监控（测试数据）](https://github.com/%s/releases/download/%s/storage-preview.png)\n\n' "$GH_REPO" "$tag"
             printf '[网页版四窗布局](https://github.com/%s/releases/download/%s/layout-preview.png) · [主机库](https://github.com/%s/releases/download/%s/hosts-preview.png) · [任务队列](https://github.com/%s/releases/download/%s/tasks-preview.png)\n' "$GH_REPO" "$tag" "$GH_REPO" "$tag" "$GH_REPO" "$tag"
           } > notes.md
           if ! gh release view "$tag" > /dev/null 2>&1; then
-            gh release create "$tag" "$ZIP" easy-vibe-desktop.exe hosts-preview.png preview.png tasks-preview.png layout-preview.png workspace-preview.png --target "$GITHUB_SHA" --prerelease --latest=false --title "Easy Vibe Desktop $VERSION · Windows x64" --notes-file notes.md
+            gh release create "$tag" "$ZIP" easy-vibe-desktop.exe hosts-preview.png preview.png tasks-preview.png layout-preview.png workspace-preview.png storage-preview.png --target "$GITHUB_SHA" --prerelease --latest=false --title "Easy Vibe Desktop $VERSION · Windows x64" --notes-file notes.md
           fi
-          for name in "$ZIP" easy-vibe-desktop.exe hosts-preview.png preview.png tasks-preview.png layout-preview.png workspace-preview.png; do
+          for name in "$ZIP" easy-vibe-desktop.exe hosts-preview.png preview.png tasks-preview.png layout-preview.png workspace-preview.png storage-preview.png; do
             curl --fail --location --silent --show-error --retry 7 --retry-all-errors "https://github.com/$GH_REPO/releases/download/$tag/$name" --output "public-$name"
             cmp "$name" "public-$name"
           done
