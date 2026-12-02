@@ -156,6 +156,7 @@ action("tabs-overflow", () => {
 function renderTabs() {
   const list = $("tabs");
   const remaining = new Map([...list.querySelectorAll(".tab")].map(node=>[node.dataset.sid,node]));
+  const ordered = [];
   list.querySelector(".placeholder-tab")?.remove();
   const updateLabel = (t,box) => {
     box.classList.toggle("active",selected === t.s.id);
@@ -167,7 +168,7 @@ function renderTabs() {
   for (const t of tabs.values()) {
     if (!t.s.native && window.webLayouts?.ownsTab(t.s.id)) continue;
     const existing = remaining.get(t.s.id);
-    if (existing) { updateLabel(t,existing); remaining.delete(t.s.id); continue; }
+    if (existing) { updateLabel(t,existing); ordered.push(existing); remaining.delete(t.s.id); continue; }
     const box = make("div","tab"), name = make("button","tab-title");
     name.onclick = () => selectTab(t);
     const close = make("button","icon","×"); close.title = t.s.native ? "关闭终端" : "分离会话"; close.setAttribute("aria-label","分离 " + liveName(t.s));
@@ -184,9 +185,10 @@ function renderTabs() {
       renderSessions(); renderTabs();
     };
     box.dataset.sid = t.s.id;
-    box.append(make("i","dot"),name,close); updateLabel(t,box); list.append(box);
+    box.append(make("i","dot"),name,close); updateLabel(t,box); ordered.push(box);
   }
   for (const node of remaining.values()) node.remove();
+  ordered.forEach((box,i)=>{ if(list.children[i]!==box) list.insertBefore(box,list.children[i] || null); });
   if (!list.children.length) list.append(make("span","placeholder-tab",window.webLayouts?.active() ? "网页分屏" : "终端工作区"));
   const active = list.querySelector(".tab.active");
   if (active && lastVisibleTab !== active.dataset.sid) active.scrollIntoView({block:"nearest",inline:"nearest"});
@@ -273,7 +275,7 @@ function connectTab(t) {
   output.onmessage = packet => {
     if (t.key !== key) return;
     if (packet.type === "ready") {
-      t.ready = true; t.delay = 1000; t.note = "已连接 · " + (t.s.cwd || liveName(t.s));
+      t.ready = true; t.delay = 1000; t.note = "已连接 · " + (t.s.native ? (t.s.sftp ? "SFTP" : t.s.profile?.kind === "local" ? "PowerShell" : "SSH") : "Easy 会话");
       fitTerminal(t);
       if (selected === t.s.id) { if (!document.querySelector("dialog[open]")) t.term.focus(); status(t.note); }
       renderTabs();
@@ -373,7 +375,7 @@ async function loadFiles(path) {
     if (id !== fileSeq) return;
     const next=data.path || ""; workbench.recordFolder(folder,next);
     folder=next; parent=data.parent ?? null; fileSelection=null;
-    $("folder").textContent=shortPath(folder) || "根目录"; $("folder").title=folder; $("up").disabled=parent===null;
+    $("folder").firstElementChild.textContent=shortPath(folder) || "根目录"; $("folder").title=folder; $("up").disabled=parent===null;
     entries=(data.entries || []).slice().sort((a,b)=>(b.type==="dir")-(a.type==="dir") || a.name.localeCompare(b.name,"zh-CN",{numeric:true}));
     drawFiles();
   } catch(e) { if(id===fileSeq) {entries=[]; fileSelection=null; workbench.fileFailure(); $("files").replaceChildren(empty(errorText(e)));} }

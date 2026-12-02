@@ -94,7 +94,7 @@ kbd {margin-left:auto;padding:0 4px;border:1px solid #45454a;border-radius:3px;f
 .dot {width:6px;height:6px;border-radius:50%;background:#767680;display:inline-block;flex:none}
 .dot.live {background:#75be97}
 .docks {display:flex;flex:1;min-height:0}
-#working {display:flex;flex-direction:column;flex:1;min-width:0;min-height:0}
+#working {container-type:inline-size;display:flex;flex-direction:column;flex:1;min-width:0;min-height:0}
 .terminal-section {flex:1;min-height:0;display:flex;flex-direction:column}
 .terminal-tools {height:34px;flex:none;padding:0 8px;border-bottom:1px solid #303034;gap:5px;background:#202023}
 .terminal-tools>code,#folder {font:11px "Cascadia Mono",Consolas,monospace;color:var(--quiet);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -131,13 +131,19 @@ kbd {margin-left:auto;padding:0 4px;border:1px solid #45454a;border-radius:3px;f
 .file-toolbar {display:flex;flex-wrap:wrap;flex:none}
 .file-toolbar .file-path {flex:1 1 190px;min-width:0}
 .file-path .spacer {display:none}
-.file-path #folder {flex:1;min-width:0}
+.file-path #folder {flex:1;min-width:0;direction:rtl;text-align:left}
+#working:has(.web-grid) #server-label {display:none}
+.file-columns {overflow:hidden;scrollbar-width:thin;scrollbar-gutter:stable}
 .file-toolbar .file-tools {flex:1 1 260px;min-width:0}
 .file-tools .searchbox {min-width:0;flex:1}
 .file-tools .icon {flex:none}
 .file-toolbar input {min-width:0}
 @container(max-width:455px){.file-toolbar .file-tools,.file-toolbar .file-path {flex-basis:100%}.file-columns,.file-row {grid-template-columns:minmax(0,1fr) 48px 82px}}
 #term-path {min-width:0;max-width:40%}
+@container(max-width:470px){
+  .terminal-tools {overflow-x:auto;overflow-y:hidden;scrollbar-width:thin}
+  .terminal-tools #term-path,.terminal-tools .spacer {display:none}
+}
 #server-label,#metric-host,#status {min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #server-label {max-width:36%}
 footer button {flex:none}

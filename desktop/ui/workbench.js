@@ -204,7 +204,7 @@ const workbench = (() => {
     desktopDeploy.context(t);contextKey=key;epoch++;fileSeq++;previewSeq++;busy=null;lastSample=null;history={};pathHistory=[];backNavigation=false;
     folder="";parent=null;entries=[];fileSelection=null;activePreview=null;editOp=null;
     for(const id of ["preview-dialog","name-dialog"])if($(id).open)$(id).close();
-    $("folder").textContent="";$("folder").dataset.loaded="no";$("term-path").textContent="";$("file-filter").value="";$("up").disabled=true;
+    $("folder").title=$("folder").firstElementChild.textContent="";$("folder").dataset.loaded="no";$("term-path").textContent="";$("file-filter").value="";$("up").disabled=true;
     $("file-count").textContent="";fileButtons();
     const endpoint = $("server-label").dataset.address;
     let host = "";
@@ -282,7 +282,7 @@ const workbench = (() => {
     catch(e){if(id===epoch){
       const msg=errorText(e); systemMissing=!targetNow() && /\b404\b/.test(msg);
       systemStamp=systemMissing?"服务未提供系统采样":"系统采样失败";
-      $("system-cards").replaceChildren(make("p",systemMissing?"capability-note":"error",systemMissing?"此服务仅提供 GPU 监控":msg));
+      $("system-cards").replaceChildren(make("p",systemMissing?"capability-note":"error",systemMissing?"系统指标不可用 · GPU 监控":msg));
       $("disk-cards").replaceChildren(empty(systemMissing?"此服务未提供磁盘指标。":msg));
       if(targetNow()){$("gpu").replaceChildren(empty(msg));gpuStamp="GPU 获取失败";}
       metricPage(metricTab);

@@ -157,12 +157,17 @@ async def terminal(request):
     greeting = ("\x1b[38;5;114mEasy Vibe Desktop\x1b[0m\r\n"
                 "Connected to training workspace\r\n"
                 "研究任务已就绪\r\n\r\nresearch@node:~/vision$ ").encode()
+    sid = request.match_info["sid"]
+    if sid.startswith("render-"):
+        title = next(item["title"] for item in SESSIONS if item["id"] == sid)
+        summary = {"render-1":"数据读取完成 · 1024 个样本","render-2":"epoch 08/20 · loss 0.128",
+                   "render-3":"评估完成 · accuracy 92.4%","render-4":"已保存验证结果"}[sid]
+        greeting = (f"\x1b[38;5;114m{title}\x1b[0m\r\n研究任务已就绪\r\n\r\n{summary}\r\n$ ").encode()
     if SECOND:
         greeting = greeting.replace(b"training workspace",b"queue peer workspace")
     split = greeting.index("研".encode()) + 1
     await socket.send_bytes(greeting[:split])
     await socket.send_bytes(greeting[split:])
-    sid = request.match_info["sid"]
     if sid in request.app["history"]:
         await socket.send_bytes(request.app["history"][sid])
     async for packet in socket:
