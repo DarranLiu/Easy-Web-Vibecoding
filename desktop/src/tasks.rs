@@ -25,8 +25,9 @@ pub fn task_hosts(state: Desktop<'_>) -> Vec<String> {
 
 #[tauri::command]
 pub async fn task_watch(address: String, token: String, state: Desktop<'_>) -> Result<String> {
-    let address = server::normalize_address(address)?;
-    let (client, config) = Server::login(&address, &token).await?;
+    let input = address;
+    let address = server::normalize_address(input.clone())?;
+    let (client, config) = Server::login(&input, &token).await?;
     let mut w = state.lock().unwrap();
     if w.address.as_deref() == Some(&address) {
         return Ok(address);

@@ -34,9 +34,13 @@ async def main():
         if (process.command or "").startswith("bash -c "):
             cmd = shlex.split(process.command)
             assert cmd[0:2] == ["bash", "-c"] and "sudo -v" in cmd[2]
-            assert cmd[-4:-2] == ["127.0.0.1","18000"]
+            assert cmd[-4] == "127.0.0.1" and cmd[-3] in ("19443","18000")
             nonce = cmd[-2]
             assert re.fullmatch("[0-9a-f]{32}", nonce)
+            if cmd[-3] == "19443":
+                process.stdout.write("Existing Easy backend on source port 9443\nEV_ELSEWHERE_"+nonce+"\n")
+                process.exit(0)
+                return
             process.stdout.write("EV_MISSING_"+nonce+"\n")
             if (await process.stdin.readline()).strip() != "INSTALL":
                 process.exit(0)

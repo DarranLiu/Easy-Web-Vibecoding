@@ -24,6 +24,9 @@ if SECOND:
     SESSIONS.append({"id":"resume-c","title":"恢复实验","type":"codex","cwd":ROOT,"alive":False,
                      "continuity":{"state":"available","eligible":True,"expected":"fixture-signature"}})
 
+else:
+    SESSIONS.extend({"id":f"render-{i}","type":"shell","title":name,"cwd":ROOT,"alive":True}
+                    for i,name in enumerate(["实验日志","训练输出","实验日志","验证结果"],1))
 
 @web.middleware
 async def authorize(request, handler):
@@ -67,7 +70,9 @@ async def saved_screen(request):
              "active":"shell-a", "direction":"row", "ratios":{"cols":[2,1],"rows":[1,2]}, "maximized":None}
     second = {"id":"screen2", "name":"实验记录", "panes":["stopped",None],
               "active":"stopped", "direction":"col", "ratios":{}, "maximized":0}
-    return web.json_response({**first,"screenSchema":1,"screens":[second,first],"activeScreen":"screen1","revision":5})
+    dense = {"id":"screen3","name":"四窗实验","panes":[f"render-{n}" for n in range(1,5)],
+             "active":"render-1","direction":"row","ratios":{},"maximized":None}
+    return web.json_response({**first,"screenSchema":1,"screens":[second,first,dense],"activeScreen":"screen1","revision":5})
 
 
 @routes.get("/api/workspaces")
@@ -150,6 +155,11 @@ async def terminal(request):
         if packet.type == web.WSMsgType.TEXT:
             msg = packet.json()
             if msg["type"] == "input":
+                if msg["data"] == "DESKTOP_FIXTURE_REDRAW":
+                    # One TUI status row rewritten repeatedly, plus two legitimate identical log lines.
+                    frame = b"\x1b[2J\x1b[H" + ("\x1b[2;1H\x1b[2K旧状态" * 6).encode()
+                    await socket.send_bytes(frame + "\x1b[2;1H\x1b[2K最终状态\x1b[3;1H重复日志\x1b[4;1H重复日志".encode())
+                    continue
                 chunk = msg["data"].encode()
                 request.app["history"][sid] = (request.app["history"].get(sid, b"") + chunk)[-8192:]
                 await socket.send_bytes(chunk)

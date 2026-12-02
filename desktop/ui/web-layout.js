@@ -169,7 +169,7 @@ window.webLayouts = (() => {
       const area = max ? "1 / 1" : cols === 2 && count === 3 ? ["1 / 1 / 3 / 2","1 / 2","2 / 2"][i] :
         (Math.floor(i / cols) + 1) + " / " + (i % cols + 1);
       const session = sessions.find(s => s.id === id), t = tabs.get(id);
-      if (session?.alive && t && !t.s.native) positions.set(id,{area,caption:liveName(session)});
+      if (session?.alive && t && !t.s.native) positions.set(id,{area,caption:sessionCaption(session)});
       else {
         const slot = make("div","web-slot");
         slot.append(make("strong","",session ? liveName(session) : id || (screen.panes.length ? "空窗格" : "空屏幕")),
@@ -242,6 +242,7 @@ window.webLayouts = (() => {
     }).catch(() => {});
   }
   for (const entry of document.querySelectorAll("[data-web-layout]")) entry.onclick = async () => {
+    if (!config && desktopDeploy.useExisting(tabs.get(selected))) return;
     if (config && offer && !busy) {
       await importLayout();
       if (config && !offer && !busy) workbench.sessionPicker();
@@ -256,5 +257,5 @@ window.webLayouts = (() => {
   systemDark.addEventListener("change",appearance);
   new ResizeObserver(() => { if (screen) render(); }).observe($("terminal-host"));
   controls(); appearance(); render();
-  return {settings,terminalTheme,reset,connected,render,select,leave,active:() => !!screen,onScreen:id => !!screen?.panes.includes(id)};
+  return {settings,terminalTheme,reset,connected,render,select,leave,active:() => !!screen,ownsTab:id => !!screen && screens.some(s => s.panes.includes(id)),onScreen:id => !!screen?.panes.includes(id)};
 })();

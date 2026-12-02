@@ -32,7 +32,7 @@ const workbench = (() => {
     $("nav-hosts").classList.toggle("active",name==="hosts");$("nav-terminal").classList.toggle("active",name==="desk");
     if(name==="hosts") renderHosts();
     else if(name==="tasks")void taskBoard.refresh();
-    else requestAnimationFrame(()=>{for(const t of tabs.values())if(!t.surface.hidden)t.fit.fit();});
+    else for(const t of tabs.values())if(!t.surface.hidden)scheduleFit(t);
   }
   function listFilter(id,title,count,where,symbol) {
     const b=button("",()=>{filter=id;renderHosts();},filter===id?"active":"");
@@ -41,7 +41,7 @@ const workbench = (() => {
   function hostForm(h) {
     editing=h?.id || null;$("host-form").reset();$("asset-error").textContent="";
     $("host-form-title").textContent=h?"编辑主机":"新建主机";
-    for(const [id,v] of Object.entries({name:h?.name,kind:h?.kind || "ssh",host:h?.host,user:h?.user,port:h?.port || 22,identity:h?.identity,trust:h?.known_hosts,url:h?.url,group:h?.group,tags:h?.tags?.join(", ")}))
+    for(const [id,v] of Object.entries({name:h?.name,kind:h?.kind || "ssh",host:h?.host,user:h?.user,port:h?.port || 22,identity:h?.identity,trust:h?.known_hosts,endpoint:h?.easyUrl,url:h?.url,group:h?.group,tags:h?.tags?.join(", ")}))
       $("asset-"+id).value=v ?? "";
     typeFields();show("host-dialog");$("asset-name").focus();
   }
@@ -58,7 +58,8 @@ const workbench = (() => {
     try {
       if(!h.name)throw Error("请填写显示名称");
       if(kind==="ssh") {Object.assign(h,{host:val("host"),port:Number(val("port")),user:val("user"),identity:val("identity"),known_hosts:val("trust")});
-        if(!/^[a-z0-9_.:[\]-]+$/i.test(h.host) || h.host.startsWith("-") || !/^[a-z0-9_.-]*$/i.test(h.user) || h.user.startsWith("-")) throw Error("请检查主机地址与用户名");}
+        if(!/^[a-z0-9_.:[\]-]+$/i.test(h.host) || h.host.startsWith("-") || !/^[a-z0-9_.-]*$/i.test(h.user) || h.user.startsWith("-")) throw Error("请检查主机地址与用户名");
+        if(val("endpoint"))h.easyUrl=await invoke("normalize_address",{address:val("endpoint")});}
       if(kind==="easy") h.url=await invoke("normalize_address",{address:val("url")});
       hosts=prior?hosts.map(p=>p.id===h.id?h:p):[...hosts,h];persist();activeHost=h.id;filter="all";
       $("host-filter").value="";$("filter-protocol").value="";$("host-dialog").close();renderHosts();
@@ -95,10 +96,20 @@ const workbench = (() => {
     if(h.kind==="ssh")buttons.append(button("交互式 SFTP",()=>connectHost(h,true)),button("Easy 服务",()=>desktopDeploy.fromHost(h)));
     const line=(k,v)=>{const r=make("div","detail-line");r.append(make("span","",k),make("span","",v || "—"));return r;};
     el.append(chip,make("h2","host-detail-title",h.name),make("small","",address(h)),buttons,line("连接类型",protocol(h)),line("分组",h.group),line("标签",h.tags?.join(" · ")),line("上次连接",h.last?new Date(h.last).toLocaleString("zh-CN"):"—"));
-    if(h.kind==="ssh")el.append(line("认证",h.identity || "系统 OpenSSH 配置"));
+    if(h.kind==="ssh"){
+      el.append(line("认证",h.identity ? "指定 SSH 私钥文件" : "系统 OpenSSH 配置"));
+      if(h.easyUrl)el.append(line("Easy 网页入口",h.easyUrl));
+    }
     el.append(button("移除主机",()=>{if(!window.confirm("从本机资料库移除「"+h.name+"」？"))return;hosts=hosts.filter(p=>p.id!==h.id);persist();renderHosts();}));
   }
   function stamp(h){const saved=byId(h.id);if(saved){saved.last=Date.now();persist();}}
+  function rememberEasyEndpoint(profile,url){
+    const host=byId(profile.id);
+    if(!host || host.kind!=="ssh" || host.host!==profile.host || host.port!==profile.port || host.user!==profile.user)return;
+    host.easyUrl=url;
+    for(const t of tabs.values())if(t.s.profile?.id===host.id)t.s.profile.easyUrl=url;
+    persist();if(currentScreen==="hosts")hostDetail();
+  }
   function nativeTab(h,sftp=false,deployment=null){
     const target={kind:h.kind,host:h.host || "",user:h.user || "",port:h.port || 22,identity:h.identity || "",known_hosts:h.known_hosts || ""};
     openTab({id:"native-"+crypto.randomUUID(),title:(deployment?"服务检测 · ":sftp?"SFTP · ":"")+h.name,native:target,profile:{...h},sftp,deployment,alive:true,type:h.kind});
@@ -197,8 +208,10 @@ const workbench = (() => {
     $("server-label").textContent=t?.s.profile?.name || (config ? "Easy 工作区" : "尚未连接");
     $("server-dot").classList.toggle("live",!!(t||config));$("metric-host").textContent=t?.s.profile?.name || "当前主机";
     $("metric-os").textContent=t?.s.profile?protocol(t.s.profile):config?"Easy 工作区":"等待连接";
-    $("sample").textContent="尚无采样";
-    for(const id of ["files","system-cards","gpu","disk-cards"])$(id).replaceChildren(empty(t||config?"读取中…":"连接后显示数据"));
+    const checking=!!t?.s.deployment;
+    $("sample").textContent=checking?"服务检测标签":"尚无采样";
+    const waiting=checking?"切换到主 SSH 标签或连接 Easy 工作区后可查看。":t||config?"读取中…":"连接后显示数据";
+    for(const id of ["files","system-cards","gpu","disk-cards"])$(id).replaceChildren(empty(waiting));
     panelState();
     if((t||config)&&!t?.s.deployment){void loadFiles(t?.lastDirectory ?? t?.s.cwd ?? (t?.s.native?"":config?.defaultDir || ""));void refresh();}
   }
@@ -265,10 +278,24 @@ const workbench = (() => {
     tools("命令片段",list,name,code,button("保存片段",()=>{if(!name.value.trim()||!code.value.trim())return;
       all.push({name:name.value.trim(),code:code.value});save("snippets",all);snippets();},"primary"));
   }
-  function fontSize(){return Math.max(10,Math.min(26,Number(stored("font",14)) || 14));}
-  function settings(){const label=make("label","","终端字号"),size=make("input");size.type="number";size.min=10;size.max=26;size.value=fontSize();label.append(size);
-    tools("工作台设置",webLayouts.settings(),label,button("保存",()=>{save("font",Math.max(10,Math.min(26,Number(size.value)||14)));for(const t of tabs.values()){
-      t.term.options.fontSize=fontSize();if(!t.surface.hidden)t.fit.fit();}$("tools-dialog").close();},"primary"),desktopUpdates.panel());}
+  function fontSize(){return Math.max(8,Math.min(26,Number(stored("font",12)) || 12));}
+  function setFont(value){
+    const next=Math.max(8,Math.min(26,Math.round(Number(value)||12)));save("font",next);
+    for(const t of tabs.values()){t.term.options.fontSize=next;scheduleFit(t);}
+    updateFontControls();
+  }
+  function updateFontControls(){
+    const size=fontSize();$("font-size-value").textContent=size;$("font-smaller").disabled=size<=8;$("font-larger").disabled=size>=26;
+  }
+  wire("font-smaller",()=>setFont(fontSize()-1));wire("font-larger",()=>setFont(fontSize()+1));updateFontControls();
+  function density(value){document.documentElement.dataset.density=value==="standard"?"standard":"compact";}
+  density(stored("density","compact"));
+  function settings(){
+    const label=make("label","","终端字号"),size=make("input");size.type="number";size.min=8;size.max=26;size.value=fontSize();label.append(size);
+    const display=make("label","","界面密度"),choice=make("select");choice.add(new Option("紧凑","compact"));choice.add(new Option("标准","standard"));
+    choice.value=document.documentElement.dataset.density;display.append(choice);choice.onchange=()=>{save("density",choice.value);density(choice.value);};
+    tools("工作台设置",webLayouts.settings(),display,label,button("保存",()=>{setFont(size.value);$("tools-dialog").close();},"primary"),desktopUpdates.panel());
+  }
   function palette(){ $("palette-query").value="";paletteResults();show("palette");$("palette-query").focus();}
   function paletteResults(){
     const query=$("palette-query").value.trim().toLowerCase(),note=stored("notes","");
@@ -300,5 +327,5 @@ const workbench = (() => {
     void invoke("window_action",{op:e.detail===2?"max":"drag"}).catch(status);}};
   for(const node of document.querySelectorAll("[data-symbol]"))node.replaceWith(icon(node.dataset.symbol));
   docks();metricPage(metricTab);page("hosts");fileButtons();
-  return {easyProfiles:()=>hosts.filter(h=>h.kind==="easy"),page,connected,context,sessionPicker,nativeTab,sshProfiles:()=>hosts.filter(h=>h.kind==="ssh"),icon,fontSize,refresh,recordFolder,fileFailure,fileButtons};
+  return {easyProfiles:()=>hosts.filter(h=>h.kind==="easy"),page,connected,context,sessionPicker,nativeTab,rememberEasyEndpoint,sshProfiles:()=>hosts.filter(h=>h.kind==="ssh"),icon,fontSize,refresh,recordFolder,fileFailure,fileButtons};
 })();

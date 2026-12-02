@@ -16,6 +16,7 @@ pub struct Server {
     client: Client,
     jar: Arc<Jar>,
     authenticated_key: bool,
+    requested_layout: Option<String>,
 }
 
 fn private_v4(ip: Ipv4Addr) -> bool {
@@ -23,7 +24,7 @@ fn private_v4(ip: Ipv4Addr) -> bool {
     ip.is_private() || ip.is_loopback() || ip.is_link_local() || (a == 100 && (64..128).contains(&b))
 }
 
-fn server_url(address: &str) -> Result<Url> {
+fn connection_target(address: &str) -> Result<(Url, Option<String>)> {
     let raw = address.trim();
     if raw.is_empty() || raw.starts_with('/') || raw.contains('\\') || raw.chars().any(char::is_whitespace) {
         return Err("请填写服务地址，例如 192.168.1.20:8000 或 https://my-tunnel.example/workspace".into());
@@ -45,13 +46,29 @@ fn server_url(address: &str) -> Result<Url> {
         };
         if private { url = Url::parse(&normalized.replacen("https://", "http://", 1)).map_err(|_| "无效的 HTTP 地址")?; }
     }
-    if !url.username().is_empty() || url.password().is_some() || url.query().is_some() || url.fragment().is_some() {
-        return Err("服务地址不能含用户名、密码、查询参数或片段。".into());
+    if !url.username().is_empty() || url.password().is_some() || url.fragment().is_some() {
+        return Err("请使用不含凭据或片段的 Easy 网页地址。".into());
     }
+    let mut layout = None;
+    for (key, value) in url.query_pairs() {
+        let identifier = !value.is_empty() && value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+        match key.as_ref() {
+            "layoutDevice" if layout.is_none() && identifier && value.len() <= 48 => layout = Some(format!("desktop_{value}")),
+            "layoutUser" if layout.is_none() && identifier && value.len() <= 40 && value.as_bytes()[0].is_ascii_alphanumeric() => layout = Some(format!("desktop_user_{}", value.to_ascii_lowercase())),
+            "restoreLayout" if value == "1" => {},
+            "ui" if value == "bridge" || value == "legacy" => {},
+            _ => return Err("网页链接包含不支持的参数。请只填写服务地址，并在 Key 栏输入令牌。".into()),
+        }
+    }
+    url.set_query(None);
     if !url.path().ends_with('/') {
         url.path_segments_mut().map_err(|_| "无效地址")?.push("");
     }
-    Ok(url)
+    Ok((url, layout))
+}
+
+fn server_url(address: &str) -> Result<Url> {
+    connection_target(address).map(|(url, _)| url)
 }
 
 
@@ -136,7 +153,7 @@ async fn response(request: RequestBuilder) -> Result<Value> {
 
 impl Server {
     pub async fn login(address: &str, token: &str) -> Result<(Self, Value)> {
-        let base = server_url(address)?;
+        let (base, requested_layout) = connection_target(address)?;
         let jar = Arc::new(Jar::default());
         let client = Client::builder().cookie_provider(jar.clone()).redirect(Policy::none())
             .connect_timeout(Duration::from_secs(8)).timeout(Duration::from_secs(35))
@@ -144,7 +161,7 @@ impl Server {
         let login_url = base.join("api/login").map_err(|e| e.to_string())?;
         let login = response(client.post(login_url).json(&json!({"token":token.trim()}))).await?;
         let authenticated_key = !token.trim().is_empty() && login["ok"] == true && login["auth"] == true;
-        let server = Self { base, client, jar, authenticated_key };
+        let server = Self { base, client, jar, authenticated_key, requested_layout };
         let config = response(server.client.get(server.url("api/config")?)).await?;
         if !config["types"].is_object() || !config["defaultDir"].is_string() {
             return Err("该地址没有返回 Easy Web Vibecoding 的服务配置。".into());
@@ -171,6 +188,9 @@ impl Server {
             name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'));
         if !valid || binding["revision"].as_u64().unwrap_or(0) == 0 {
             return Err("服务返回了无效的布局绑定。".into());
+        }
+        if self.requested_layout.as_deref().is_some_and(|linked| linked != device) {
+            return Ok(json!({"available":false,"reason":"网页链接所指的布局与当前 Key 的绑定不同。请在网页版切换并保存该布局，或用不带参数的服务地址重新登录以同步当前绑定。"}));
         }
         if expected.is_some_and(|offered| offered != device) {
             return Err("当前 Key 的布局绑定已变化，请重新检查。".into());
@@ -278,6 +298,17 @@ impl Server {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn copied_browser_link_keeps_entry_path_and_constrains_layout() {
+        let (url, layout) = connection_target("http://lab.local:9001/easy/?layoutDevice=copy_demo").unwrap();
+        assert_eq!(url.as_str(), "http://lab.local:9001/easy/");
+        assert_eq!(layout.as_deref(), Some("desktop_copy_demo"));
+        assert_eq!(connection_target("https://example.test/?restoreLayout=1&layoutUser=Lab&ui=bridge").unwrap().1.as_deref(), Some("desktop_user_lab"));
+        for bad in ["?layoutDevice=a&layoutDevice=b", "?layoutDevice=a%2Fb", "?layoutDevice=ok&token=x", "#secret"] {
+            assert!(connection_target(&format!("http://lab.local/{bad}")).is_err());
+        }
+    }
+
     #[test]
     fn endpoint_preserves_tunnel_prefixes_and_recognizes_lan_addresses() {
         assert_eq!(server_url("https://test.invalid/easy").unwrap().join("api/config").unwrap().path(), "/easy/api/config");

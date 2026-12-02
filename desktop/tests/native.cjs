@@ -161,8 +161,25 @@ async function run() {
     await js(appearance+"[1].value='light';"+appearance+"[1].dispatchEvent(new Event('change'))");
     await js("document.querySelector('#tools-dialog [data-close]').click()");
     await wait("document.documentElement.dataset.ui==='bridge' && document.getElementById('web-tree').innerText.includes('视觉实验') && tabs.get('shell-a').ready && tabs.get('codex-b').ready","web theme keeps live terminals and workspace tree");
+    await js(screenTab("四窗实验")+".click()");
+    await cdp.call("Emulation.setDeviceMetricsOverride",{width:1200,height:820,deviceScaleFactor:1.5,mobile:false});
+    const four="Array.from(document.querySelectorAll('.web-grid .surface:not([hidden])'))";
+    await wait(four+".length===4 && ['render-1','render-2','render-3','render-4'].every(id=>tabs.get(id)?.ready)","four separate live sessions");
+    assert.equal(await js("new Set("+four+".map(n=>n.dataset.caption)).size"),4);
+    assert.equal(await js("document.querySelectorAll('#tabs [data-sid^=render-]').length"),0);
+    assert.equal(await js("workbench.fontSize()"),12);
+    await click("font-smaller");
+    await wait("workbench.fontSize()===11 && [...tabs.values()].every(t=>t.term.options.fontSize===11)","visible font control updates all terminals");
+    const fits=four+".every(n=>{const m=n.querySelector('.terminal-mount').getBoundingClientRect(),s=n.querySelector('.xterm-screen').getBoundingClientRect();return s.height>20 && s.bottom<=m.bottom+1 && s.right<=m.right+1;})";
+    await wait(fits,"all xterm cells fit below captions at 150% DPI");
+    await js("send(tabs.get(selected),{type:'input',data:'DESKTOP_FIXTURE_REDRAW'})");
+    const visibleLines="(()=>{const t=tabs.get(selected).term,b=t.buffer.active;return Array.from({length:t.rows},(_,i)=>b.getLine(b.viewportY+i)?.translateToString(true).trim()||'')})()";
+    await wait(visibleLines+".filter(l=>l==='最终状态').length===1 && "+visibleLines+".filter(l=>l==='重复日志').length===2 && !"+visibleLines+".some(l=>l.includes('旧状态'))","ANSI overwrite clears old CJK fragments and retains real repeated log visibleLines");
+    await click("font-larger");await wait(fits,"larger font refits cells");
     const layoutShot=await cdp.call("Page.captureScreenshot",{format:"png"});
     await fs.writeFile(path.resolve(__dirname,"../layout-preview.png"),Buffer.from(layoutShot.data,"base64"));
+    await cdp.call("Emulation.clearDeviceMetricsOverride");
+    await js(screenTab("训练工作台")+".click()");
     await click("nav-settings");
     await js(appearance+"[0].value='desktop';"+appearance+"[0].dispatchEvent(new Event('change'))");
     await js("document.querySelector('#tools-dialog [data-close]').click()");
@@ -198,17 +215,32 @@ async function run() {
     await click("connection-button");
     await wait("tabs.size===0 && document.getElementById('new').disabled && !document.querySelector('.gpu-card')","disconnect clears remote data");
     assert.equal(await js("Object.values(localStorage).some(value=>value.includes("+JSON.stringify(token)+"))"),false);
-    for (const [key,reason] of [[otherKey,"尚未绑定"],["","同步需要"]]) {
-      await click("welcome-action");await fill("address",address);await fill("token",key);await click("login");
+    for (const [key,reason,suffix=""] of [[otherKey,"尚未绑定"],["","同步需要"],[token,"与当前 Key 的绑定不同","/?layoutDevice=copy_other"]]) {
+      await click("welcome-action");await fill("address",address+suffix);await fill("token",key);await click("login");
       await wait("document.getElementById('session-dialog').open && document.getElementById('web-import-state').textContent.includes("+JSON.stringify(reason)+")","same URL rejects layout import without matching key");
       assert.equal(await js("document.getElementById('web-import').disabled && !document.getElementById('web-screens').textContent.includes('训练工作台')"),true);
       assert.equal(await js("read('web-layout-import','desktop_user_research').then(r=>!!r.layout,()=>false)"),false);
       await js("document.querySelector('#session-dialog [data-close]').click()");await click("connection-button");
       await wait("config===null","reset authenticated view");
     }
-    await click("welcome-action");await fill("address",address.replace("/forward/","/setup/"));await click("login");
-    await wait("document.getElementById('deploy-dialog').open","missing service offers verified SSH deployment");
-    await js("const selector=document.getElementById('deploy-profile');selector.value=[...selector.options].find(o=>o.textContent.includes('SSH integration')).value;selector.dispatchEvent(new Event('change'))");
+    async function inspectSource(){
+      await click("welcome-action");await fill("address",address.replace("/forward/","/setup/"));await click("login");
+      await wait("document.getElementById('deploy-dialog').open","missing service offers verified SSH deployment");
+      await js("{const selector=document.getElementById('deploy-profile');selector.value=[...selector.options].find(o=>o.textContent.includes('SSH integration')).value;selector.dispatchEvent(new Event('change'));}");
+    }
+    await inspectSource();
+    await fill("deploy-bind","127.0.0.1");await fill("deploy-port","19443");await js("document.getElementById('deploy-form').requestSubmit()");
+    await wait("!document.getElementById('deploy-connect').hidden && !tabs.get(selected).s.alive","existing service result stays actionable after SSH check exits");
+    assert.equal(await js("document.getElementById('deploy-confirm').hidden"),true);
+    await click("deploy-connect");await fill("address",address.replace("/forward/","/setup/"));await click("login");
+    await wait("document.getElementById('login-error').textContent.includes('当前入口未能验证') && !document.getElementById('deploy-dialog').open","existing service never re-enters deployment");
+    await fill("address",address+"/?layoutDevice=user_research");await fill("token",token);await click("login");
+    await wait("document.getElementById('session-dialog').open && !document.getElementById('web-import').disabled","copied browser URL reaches bound layout through the separate forwarded address");
+    assert.equal(await js("JSON.parse(localStorage.getItem('ev-hosts')).find(h=>h.name==='SSH integration').easyUrl"),await js("document.getElementById('server-label').dataset.address"));
+    await js("document.querySelector('#session-dialog [data-close]').click()");await click("connection-button");
+    await js("document.querySelector('.tab.active .icon').click()");
+    await wait("config===null && tabs.size===0","leave completed source check");
+    await inspectSource();
     await fill("deploy-bind","127.0.0.1");await fill("deploy-port","18000");
     await js("document.getElementById('deploy-form').requestSubmit()");
     await wait("!document.getElementById('deploy-confirm').hidden && tabs.get(selected).ready","source confirmed absent before installation is offered");

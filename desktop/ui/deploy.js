@@ -5,9 +5,18 @@ const desktopDeploy = (() => {
   const nonce=()=>crypto.randomUUID().replaceAll("-","");
   const isPrivate=h=>/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/.test(h)||/^(fc|fd|fe[89ab])/i.test(h)&&h.includes(":");
   const hostname=url=>new URL(url).hostname.replace(/^\[|\]$/g,"");
-  const serviceAddress=h=>{const name=h.host.includes(":")&&!h.host.startsWith("[")?"["+h.host+"]":h.host;return "http://"+name+":8000";};
+  const serviceAddress=h=>{if(h.easyUrl)return h.easyUrl;const name=h.host.includes(":")&&!h.host.startsWith("[")?"["+h.host+"]":h.host;return "http://"+name+":8000";};
   const probe=address=>invoke("probe_service",{address});
-  function openLogin(address,token=""){$("address").value=address;$("token").value=token;loginDialog();}
+  function openLogin(address,token="",source=null){$("address").value=address;$("token").value=token;loginDialog(source);}
+  const entryHelp="请粘贴浏览器中可以打开的 Easy 网页地址（含对外端口或穿透路径），再输入原网页 Key。";
+  const entryFailed="当前入口未能验证。"+entryHelp;
+  function useExisting(t){
+    const d=t?.s.deployment;if(!d?.existing)return false;
+    openLogin(t.s.profile.easyUrl || (d.elsewhere ? "" : d.address),"",t.s.profile);
+    $("login-error").textContent="源站已有 Easy 服务或安装记录。"+entryHelp;
+    $("address").focus();return true;
+  }
+  $("deploy-connect").onclick=()=>useExisting(tabs.get(selected));
   function selectedProfile(){return workbench.sshProfiles().find(h=>h.id===$("deploy-profile").value) || wizard?.temporary;}
   function fillProfile(){
     const h=selectedProfile();
@@ -50,12 +59,15 @@ const desktopDeploy = (() => {
       tail:"",decoder:new TextDecoder(),sent:false,done:false};
     $("deploy-dialog").close();workbench.nativeTab(profile,false,deploy);
   };
-  async function beforeLogin(address,generationAtStart) {
+  async function beforeLogin(address,generationAtStart,source) {
     const id=++loginProbe;
     $("login-error").textContent="正在检测 Easy 服务…";
     const res=await probe(address);
     if(id!==loginProbe||generationAtStart!==generation||!$("connection-dialog").open)return false;
-    if(res.state==="check_host"){offer(address,res.detail,null);return false;}
+    if(res.state==="check_host"){
+      if(source)throw Error(entryFailed);
+      offer(address,res.detail,null);return false;
+    }
     if(res.state==="blocked")throw Error(res.detail);
     $("login-error").textContent="";return true;
   }
@@ -63,21 +75,24 @@ const desktopDeploy = (() => {
     const id=++loginProbe;
     try{const address=await invoke("normalize_address",{address:$("address").value}),res=await probe(address);
       if(id!==loginProbe||!$("connection-dialog").open)return;
-      if(res.state==="check_host")offer(address,res.detail,null);
+      if(res.state==="check_host" && existingLogin)$("login-error").textContent=entryFailed;
+      else if(res.state==="check_host")offer(address,res.detail,null);
       else $("login-error").textContent=res.detail;}
     catch(e){if(id===loginProbe)$("login-error").textContent=errorText(e);}
   };
   function fromHost(profile){
     const address=serviceAddress(profile);
-    openLogin(address);
+    openLogin(address,"",profile.easyUrl ? profile : null);
     const id=++loginProbe;
     probe(address).then(res=>{
       if(id!==loginProbe||!$("connection-dialog").open||$("address").value!==address)return;
-      if(res.state==="check_host")offer(address,res.detail,profile);else $("login-error").textContent=res.detail;
+      if(res.state==="check_host" && profile.easyUrl)$("login-error").textContent=entryFailed;
+      else if(res.state==="check_host")offer(address,res.detail,profile);else $("login-error").textContent=res.detail;
     }).catch(err=>{if(id===loginProbe)$("login-error").textContent=errorText(err);});
   }
   function confirmation(t){
     const d=t?.s.deployment;
+    $("deploy-connect").hidden=!d?.existing;
     $("deploy-confirm").hidden=!(d?.missing && !d.confirmed && !d.done && t.s.alive);
   }
   $("deploy-confirm").onclick=()=>{
@@ -93,13 +108,13 @@ const desktopDeploy = (() => {
     const h=t.s.profile,address=serviceAddress(h);control.textContent="检测 Easy 服务…";control.disabled=true;
     probe(address).then(res=>{
       if(id!==pageProbe)return;background={address,h,res};control.disabled=false;
-      control.textContent=res.state==="check_host"?"Easy 服务 · 检查部署":res.state==="blocked"?"Easy 入口 · 待核对":"Easy 服务 · 登录";
+      control.textContent=res.state==="check_host"&&!h.easyUrl?"Easy 服务 · 核查源站":res.state==="blocked"||res.state==="check_host"?"Easy 入口 · 待核对":"Easy 服务 · 登录";
       control.title=res.detail;
     }).catch(e=>{if(id===pageProbe){control.disabled=false;control.textContent="Easy 服务";control.title=errorText(e);background={address,h};}});
   }
   $("service-state").onclick=()=>{
     if(!background)return;const {address,h,res}=background;
-    if(res?.state==="check_host")offer(address,res.detail,h);else openLogin(address);
+    if(res?.state==="check_host"&&!h.easyUrl)offer(address,res.detail,h);else openLogin(address,"",h);
   };
   async function reconnect(t,token){
     const d=t.s.deployment;
@@ -108,7 +123,7 @@ const desktopDeploy = (() => {
       try{const res=await probe(d.address);
         if(["auth","present"].includes(res.state)){
           if(selected!==t.s.id||document.querySelector("dialog[open]")){status("服务已就绪 · "+d.address);return;}
-          openLogin(d.address,token);
+          openLogin(d.address,token,t.s.profile);
           if(token)$("login-form").requestSubmit();else $("login-error").textContent="已保留原服务，请使用已有令牌登录。";
           return;
         }
@@ -128,10 +143,16 @@ const desktopDeploy = (() => {
       d.confirmed=true;if(selected===t.s.id)confirmation(t);
     }
     if(!d.sent&&clean.includes("EV_TOKEN_"+key)){d.sent=true;send(t,{type:"input",data:d.token+"\r"});}
-    if(clean.includes("EV_ELSEWHERE_"+key)){d.done=true;d.token="";d.tail="";t.note="此 SSH 用户已有 Easy 服务，请核对终端中的端口和隧道映射。";status(t.note);return;}
+    if(clean.includes("EV_ELSEWHERE_"+key)){
+      d.done=true;d.existing=true;d.elsewhere=true;d.token="";d.tail="";
+      t.note="已发现现有 Easy 服务或安装记录，点击「连接已有 Easy 服务」填写网页入口。";
+      if(selected===t.s.id){confirmation(t);status(t.note);}
+      return;
+    }
     const fresh=clean.includes("EV_INSTALLED_"+key);
     if(fresh||clean.includes("EV_EXISTS_"+key)){
-      d.done=true;const token=fresh&&d.sent?d.token:"";d.token="";d.tail="";void reconnect(t,token);
+      d.done=true;d.existing=true;if(selected===t.s.id)confirmation(t);
+      const token=fresh&&d.sent?d.token:"";d.token="";d.tail="";void reconnect(t,token);
     }
   }
   function finished(t){
@@ -139,5 +160,5 @@ const desktopDeploy = (() => {
     if(selected===t.s.id)confirmation(t);
     if(!d.done)t.note="源站检测或部署已结束，请查看 SSH 终端输出。";
   }
-  return {beforeLogin,context,fromHost,packet,finished};
+  return {beforeLogin,context,fromHost,packet,finished,useExisting};
 })();

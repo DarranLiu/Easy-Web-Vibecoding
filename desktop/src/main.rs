@@ -59,8 +59,9 @@ async fn connect(address: String, token: String, state: Desktop<'_>) -> Result<V
         w.generation += 1;
         w.generation
     };
-    let address = server::normalize_address(address)?;
-    let (server, config) = Server::login(&address, &token).await?;
+    let input = address;
+    let address = server::normalize_address(input.clone())?;
+    let (server, config) = Server::login(&input, &token).await?;
     let mut w = state.lock().unwrap();
     if w.generation != generation { return Err("连接请求已取消".into()); }
     let server = Arc::new(server);

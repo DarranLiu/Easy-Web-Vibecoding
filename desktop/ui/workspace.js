@@ -29,7 +29,11 @@ function panelState() {
   $("welcome-text").textContent = config ? "接回服务器上的 Agent 或 Shell 会话。" : "从主机库打开 SSH 或本地 PowerShell。";
   $("welcome-action").textContent = config ? "打开会话" : "连接 Easy 工作区";
 }
-function loginDialog() { $("login-error").textContent = ""; show("connection-dialog"); }
+let existingLogin = null;
+function loginDialog(source = null) {
+  existingLogin = source;
+  $("login-error").textContent = ""; show("connection-dialog");
+}
 function createDialog() {
   if (!config) return;
   const kinds = Object.entries(config.types || {}).filter(([,ok]) => ok).map(([id]) => [id,types[id] || id]);
@@ -56,17 +60,18 @@ async function disconnect() {
 $("login-form").addEventListener("submit", async e => {
   e.preventDefault();
   const seq = ++generation;
-  let address = $("address").value.trim();
+  const input = $("address").value.trim(), source = existingLogin;
   const token = $("token").value;
   $("login").disabled = true; $("login-error").textContent = ""; status("正在连接…");
   try {
-    address = await invoke("normalize_address",{address});
-    $("address").value = address;
-    if (!await desktopDeploy.beforeLogin(address,seq)) return;
-    const cfg = await invoke("connect", {address,token});
+    const address = await invoke("normalize_address",{address:input});
+    if (!await desktopDeploy.beforeLogin(address,seq,source)) return;
+    const cfg = await invoke("connect", {address:input,token});
     if (seq !== generation) return;
     if (config) clearWorkspace();
-    config = cfg; $("token").value = ""; $("connection-dialog").close();
+    config = cfg; $("address").value = address;
+    if (source) workbench.rememberEasyEndpoint(source,address);
+    $("token").value = ""; $("connection-dialog").close();
     try { localStorage.setItem("vibe-address",address); } catch {}
     $("server-label").textContent = address; panelState(); status("已连接");
     workbench.connected(address); void loadSessions();
@@ -119,12 +124,20 @@ function renderSessions() {
     b.onclick = () => { $("session-dialog").close(); openTab(s); }; list.append(b);
   }
 }
+function sessionCaption(session) {
+  const name = liveName(session);
+  if (session.native) return name;
+  const peers = sessions.filter(s => liveName(s) === name).map(s => s.id).sort();
+  const index = peers.indexOf(session.id);
+  return peers.length > 1 && index >= 0 ? name + " · " + (index + 1) : name;
+}
 function renderTabs() {
   const list = $("tabs"); list.replaceChildren();
   if (!tabs.size) list.append(make("span","placeholder-tab","终端工作区"));
   for (const t of tabs.values()) {
+    if (!t.s.native && window.webLayouts?.ownsTab(t.s.id)) continue;
     const box = make("div","tab" + (selected === t.s.id ? " active":""));
-    const name = make("button","tab-title",liveName(t.s)); name.title = t.note;
+    const name = make("button","tab-title",sessionCaption(t.s)); name.title = t.note;
     name.onclick = () => selectTab(t);
     const close = make("button","icon","×"); close.title = t.s.native ? "关闭终端" : "分离会话"; close.setAttribute("aria-label","分离 " + liveName(t.s));
     close.onclick = () => {
@@ -146,6 +159,8 @@ function renderTabs() {
   $("terminal-host").classList.toggle("split", !!splitPair);
   $("split").disabled = $("split-rows").disabled = tabs.size < 2;
   $("split-three").disabled = tabs.size < 3;
+  const focus=tabs.get(selected);
+  $("terminal-repaint").disabled=!focus?.ready || !!focus.s.native || !focus.s.alive;
   $("terminal-host").classList.toggle("rows", !!splitPair && layoutKind === "rows");
   $("split").setAttribute("aria-pressed",String(!!splitPair));
   $("split").textContent = splitPair ? "合并视图" : "并排";
@@ -158,7 +173,7 @@ function renderTabs() {
 }
 function disposeTab(t) {
   if (splitPair?.includes(t.s.id)) splitPair = null;
-  tabs.delete(t.s.id); clearTimeout(t.retry); t.observer.disconnect();
+  tabs.delete(t.s.id); clearTimeout(t.retry); cancelAnimationFrame(t.fitFrame); t.observer.disconnect();
   const key = t.key; t.key = null; t.ready = false;
   if (key) void invoke("detach",{key}).catch(() => {});
   t.term.dispose(); t.surface.remove();
@@ -173,7 +188,7 @@ function selectTab(t) {
   renderTabs(); renderSessions();
   requestAnimationFrame(() => {
     if (tabs.get(selected) !== t) return;
-    t.fit.fit(); if (!document.querySelector("dialog[open]")) t.term.focus(); status(t.note);
+    fitTerminal(t); if (!document.querySelector("dialog[open]")) t.term.focus(); status(t.note);
   });
   workbench.context(t);
 }
@@ -184,6 +199,35 @@ function send(t, message) {
     if (t.key === key && t.ready) return invoke("terminal_input",{key,message});
   }).catch(e => { if (t.key === key && selected === t.s.id) status(errorText(e)); });
 }
+function reportSize(t) {
+  if (!t.ready || !t.mount.clientWidth || !t.mount.clientHeight) return;
+  const {cols,rows} = t.term, last = t.sentSize;
+  if (last?.key === t.key && last.cols === cols && last.rows === rows) return;
+  t.sentSize = {key:t.key,cols,rows}; send(t,{type:"resize",cols,rows});
+}
+function fitTerminal(t) {
+  if (tabs.get(t.s.id) !== t || t.mount.clientWidth < 40 || t.mount.clientHeight < 40) return false;
+  const size = t.fit.proposeDimensions();
+  if (!size || size.cols < 2 || size.rows < 2) return false;
+  if (size.cols !== t.term.cols || size.rows !== t.term.rows) t.fit.fit();
+  const paint = [t.mount.clientWidth,t.mount.clientHeight,devicePixelRatio,t.term.options.fontSize,t.term.cols,t.term.rows].join("/");
+  if (paint !== t.lastPaint) { t.term.refresh(0,t.term.rows-1); t.lastPaint = paint; }
+  reportSize(t); return true;
+}
+function scheduleFit(t) {
+  if (t.fitFrame) return;
+  t.fitFrame = requestAnimationFrame(() => {
+    t.fitFrame = 0;
+    if (tabs.get(t.s.id) !== t) return;
+    const visible = fitTerminal(t);
+    if (!t.started && (visible || t.s.native)) { t.started = true; connectTab(t); }
+  });
+}
+function refitVisible() {
+  for (const t of tabs.values()) if (!t.surface.hidden) scheduleFit(t);
+}
+window.addEventListener("resize",refitVisible);
+document.fonts?.addEventListener("loadingdone",refitVisible);
 function connectTab(t) {
   if (tabs.get(t.s.id) !== t || !t.s.alive) return;
   const key = crypto.randomUUID(), output = new Channel();
@@ -192,8 +236,9 @@ function connectTab(t) {
     if (t.key !== key) return;
     if (packet.type === "ready") {
       t.ready = true; t.delay = 1000; t.note = "已连接 · " + (t.s.cwd || liveName(t.s));
-      if (selected === t.s.id) { t.fit.fit(); t.term.focus(); status(t.note); }
-      send(t,{type:"resize",cols:t.term.cols,rows:t.term.rows}); renderTabs();
+      fitTerminal(t);
+      if (selected === t.s.id) { if (!document.querySelector("dialog[open]")) t.term.focus(); status(t.note); }
+      renderTabs();
     } else if (packet.type === "bytes") {
       const bytes = Uint8Array.from(atob(packet.data), ch => ch.charCodeAt(0));
       if(t.s.deployment) desktopDeploy.packet(t,bytes);
@@ -221,14 +266,15 @@ function openTab(s, background = false) {
   if (tabs.has(s.id)) { if (!background) selectTab(tabs.get(s.id)); return; }
   const surface = make("div","surface");
   $("terminal-host").hidden = false; $("terminal-host").append(surface);
-  const term = new Terminal({cursorBlink:true, scrollback:5000, fontSize:workbench.fontSize(), fontFamily:'"Cascadia Mono",Consolas,"Microsoft YaHei UI",monospace',theme:webLayouts.terminalTheme()});
-  const fit = new FitAddon.FitAddon(); term.loadAddon(fit); term.open(surface);
-  const t = {s,surface,term,fit,ready:false,key:null,delay:1000,note:"正在连接…",queue:Promise.resolve()};
-  t.observer = new ResizeObserver(() => { if (!surface.hidden && tabs.has(s.id)) fit.fit(); });
-  t.observer.observe(surface); tabs.set(s.id,t);
+  const term = new Terminal({cursorBlink:true, scrollback:5000, rescaleOverlappingGlyphs:true, letterSpacing:0, fontSize:workbench.fontSize(), fontFamily:'"Cascadia Mono",Consolas,"Microsoft YaHei UI",monospace',theme:webLayouts.terminalTheme()});
+  const mount = make("div","terminal-mount"); surface.append(mount);
+  const fit = new FitAddon.FitAddon(); term.loadAddon(fit); term.open(mount);
+  const t = {s,surface,mount,term,fit,ready:false,key:null,delay:1000,note:"正在连接…",queue:Promise.resolve()};
+  t.observer = new ResizeObserver(() => scheduleFit(t));
+  t.observer.observe(mount); tabs.set(s.id,t);
   surface.addEventListener("focusin", () => { if ((splitPair || webLayouts.onScreen(s.id)) && selected !== s.id) selectTab(t); });
   term.onData(data => send(t,{type:"input",data}));
-  term.onResize(({cols,rows}) => send(t,{type:"resize",cols,rows}));
+  term.onResize(() => reportSize(t));
   term.attachCustomKeyEventHandler(ev => {
     if (ev.type !== "keydown" || !ev.ctrlKey || !ev.shiftKey) return true;
     if (ev.code === "KeyC" && term.hasSelection()) { void navigator.clipboard.writeText(term.getSelection()).catch(status); return false; }
@@ -249,7 +295,7 @@ function openTab(s, background = false) {
     ev.preventDefault(); return false;
   });
   if (!background) selectTab(t);
-  connectTab(t);
+  scheduleFit(t);
 }
 
 function fileSize(n) {
@@ -346,6 +392,10 @@ for (const b of document.querySelectorAll("[data-close]")) b.onclick = () => b.c
 action("connection-button",() => config ? disconnect() : loginDialog());
 action("welcome-action",() => config ? workbench.sessionPicker() : loginDialog());
 action("new",() => { const t=tabs.get(selected); if(t?.s.native) workbench.nativeTab(t.s.profile,t.s.sftp); else if(config) createDialog(); else workbench.sessionPicker(); });
+action("terminal-repaint",()=>{
+  const t=tabs.get(selected);
+  if(t?.ready && t.s.alive && !t.s.native)void invoke("detach",{key:t.key}).catch(e=>status(errorText(e)));
+});
 action("session-refresh",loadSessions); action("gpu-refresh",()=>workbench.refresh(true));
 action("file-refresh",()=>loadFiles(folder)); action("up",()=>{ if(parent!==null) void loadFiles(parent); });
 function setLayout(kind,count) {
