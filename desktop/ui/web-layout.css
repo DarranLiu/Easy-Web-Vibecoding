@@ -1,3 +1,7 @@
+.host-head-actions {display:flex;align-items:center;gap:8px}
+.sync-entry {flex:none;border:1px solid var(--line);background:var(--surface);color:var(--ink);font-size:12px}
+.sync-entry.available {color:var(--blue)}
+.tabstrip .sync-entry {padding:3px 8px}
 .layout-import {display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:10px 0}
 .layout-import small {flex:1 1 130px}
 #web-import {border-color:var(--line);background:var(--raised)}

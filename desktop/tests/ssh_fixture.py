@@ -37,6 +37,10 @@ async def main():
             assert cmd[-4:-2] == ["127.0.0.1","18000"]
             nonce = cmd[-2]
             assert re.fullmatch("[0-9a-f]{32}", nonce)
+            process.stdout.write("EV_MISSING_"+nonce+"\n")
+            if (await process.stdin.readline()).strip() != "INSTALL":
+                process.exit(0)
+                return
             process.stdout.write("fixture sudo approval required\n")
             if (await process.stdin.readline()).strip() != "approve":
                 process.exit(1)

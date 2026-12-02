@@ -26,7 +26,7 @@ const desktopDeploy = (() => {
     show("deploy-dialog");
   }
   $("deploy-profile").onchange=fillProfile;
-  $("deploy-form").onsubmit=e=>{
+  $("deploy-form").onsubmit=async e=>{
     e.preventDefault();if(!wizard)return;
     const prior=selectedProfile() || {},host=$("deploy-host").value.trim(),user=$("deploy-user").value.trim();
     if(!/^[a-z0-9_.:\[\]-]+$/i.test(host)||host.startsWith("-")||!/^([a-z0-9_.][a-z0-9_.-]*)?$/i.test(user)){
@@ -35,7 +35,18 @@ const desktopDeploy = (() => {
     const addr=$("deploy-bind").value.trim();
     if(addr!=="127.0.0.1"&&addr!=="::1"&&!isPrivate(addr)){$("deploy-error").textContent="请输入源站的私网或回环 IP。";return;}
     const profile={...prior,id:prior.id||"deploy-"+nonce(),name:prior.name||host,kind:"ssh",host,user,port:Number($("deploy-ssh-port").value)};
-    const deploy={address:wizard.address,token:newToken(),spec:{bind:addr,port:Number($("deploy-port").value),nonce:nonce()},
+    const target=wizard, submit=$("deploy-form").querySelector("button[type=submit],button.primary");
+    if(submit.disabled)return;
+    submit.disabled=true;$("deploy-error").textContent="正在复核 Easy 入口…";
+    try {
+      const latest=await probe(target.address);
+      if(wizard!==target||!$("deploy-dialog").open)return;
+      if(latest.state!=="check_host"){
+        $("deploy-dialog").close();openLogin(target.address);$("login-error").textContent=latest.detail;return;
+      }
+    } catch(err){$("deploy-error").textContent=errorText(err);return;}
+    finally{submit.disabled=false;}
+    const deploy={address:target.address,token:newToken(),spec:{bind:addr,port:Number($("deploy-port").value),nonce:nonce()},
       tail:"",decoder:new TextDecoder(),sent:false,done:false};
     $("deploy-dialog").close();workbench.nativeTab(profile,false,deploy);
   };
@@ -56,11 +67,6 @@ const desktopDeploy = (() => {
       else $("login-error").textContent=res.detail;}
     catch(e){if(id===loginProbe)$("login-error").textContent=errorText(e);}
   };
-  $("service-ssh").onclick=async()=>{
-    try{const address=await invoke("normalize_address",{address:$("address").value});
-      offer(address,"将在你指定的 SSH 源站核对现有服务。",null);}
-    catch(e){$("login-error").textContent=errorText(e);}
-  };
   function fromHost(profile){
     const address=serviceAddress(profile);
     openLogin(address);
@@ -70,7 +76,17 @@ const desktopDeploy = (() => {
       if(res.state==="check_host")offer(address,res.detail,profile);else $("login-error").textContent=res.detail;
     }).catch(err=>{if(id===loginProbe)$("login-error").textContent=errorText(err);});
   }
+  function confirmation(t){
+    const d=t?.s.deployment;
+    $("deploy-confirm").hidden=!(d?.missing && !d.confirmed && !d.done && t.s.alive);
+  }
+  $("deploy-confirm").onclick=()=>{
+    const t=tabs.get(selected), d=t?.s.deployment;
+    if(!t?.ready||!d?.missing||d.confirmed||d.done)return;
+    d.confirmed=true;confirmation(t);send(t,{type:"input",data:"INSTALL\r"});
+  };
   function context(t){
+    confirmation(t);
     const id=++pageProbe;const control=$("service-state");
     background=null;control.hidden=!t?.s.native||t.s.native.kind!=="ssh"||!!t.s.deployment||!!t.s.sftp;
     if(control.hidden)return;
@@ -105,6 +121,12 @@ const desktopDeploy = (() => {
     const d=t.s.deployment;if(d.done)return;
     d.tail=(d.tail+d.decoder.decode(bytes,{stream:true})).slice(-8192);
     const clean=d.tail.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g,"").replace(/[\r\n]/g,""),key=d.spec.nonce;
+    if(!d.missing && clean.includes("EV_MISSING_"+key)){
+      d.missing=true;if(selected===t.s.id){confirmation(t);status("源站未发现 Easy 服务，可选择确认部署。");}
+    }
+    if(!d.confirmed && clean.includes("EV_CONFIRMED_"+key)){
+      d.confirmed=true;if(selected===t.s.id)confirmation(t);
+    }
     if(!d.sent&&clean.includes("EV_TOKEN_"+key)){d.sent=true;send(t,{type:"input",data:d.token+"\r"});}
     if(clean.includes("EV_ELSEWHERE_"+key)){d.done=true;d.token="";d.tail="";t.note="此 SSH 用户已有 Easy 服务，请核对终端中的端口和隧道映射。";status(t.note);return;}
     const fresh=clean.includes("EV_INSTALLED_"+key);
@@ -113,8 +135,9 @@ const desktopDeploy = (() => {
     }
   }
   function finished(t){
-    const d=t.s.deployment;d.token="";d.tail="";
-    if(!d.done)t.note="部署未完成，请查看 SSH 终端输出。";
+    const d=t.s.deployment;d.token="";d.tail="";d.missing=false;
+    if(selected===t.s.id)confirmation(t);
+    if(!d.done)t.note="源站检测或部署已结束，请查看 SSH 终端输出。";
   }
   return {beforeLogin,context,fromHost,packet,finished};
 })();

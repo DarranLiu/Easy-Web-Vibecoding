@@ -46,26 +46,35 @@ except (OSError, ValueError):
 sys.exit(11)
 PY
 }
-result=0; probe || result=$?
-case "$result" in
-  0) say "Easy 服务已存在，继续使用原令牌。"; say "EV_EXISTS_$nonce"; exit 0 ;;
-  10) ;;
-  11) die "所选端口已有其他服务，已停止部署。" ;;
-  *) die "无法验证目标主机的监听地址。请核对 SSH 主机和监听 IP。" ;;
-esac
+base="$HOME/.local/share/easy-vibe-desktop-service"
+conf="$HOME/.config/easy-vibe-desktop"
+unitdir="$HOME/.config/systemd/user"
+unit="$unitdir/easy-vibe-desktop.service"
+export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+
+inspect_host() {
+  local result other existing scope state file
+  result=0; probe || result=$?
+  case "$result" in
+    0) say "Easy 服务已存在，继续使用原令牌。"; say "EV_EXISTS_$nonce"; exit 0 ;;
+    10) ;;
+    11) die "所选端口已有其他服务，已停止部署。" ;;
+    *) die "无法验证目标主机的监听地址。请核对 SSH 主机和监听 IP。" ;;
+  esac
 
 
-# First check loopback on the same port. Existing deployments often listen only there behind a tunnel.
-if [[ "$bind_address" != "127.0.0.1" && "$bind_address" != "::1" ]]; then
-  if probe 127.0.0.1 "$listen_port"; then
-    say "已有 Easy 服务监听 127.0.0.1:$listen_port。请连接现有隧道或调整已有服务的访问入口。"
-    say "EV_ELSEWHERE_$nonce"
-    exit 0
+  # First check loopback on the same port. Existing deployments often listen only there behind a tunnel.
+  if [[ "$bind_address" != "127.0.0.1" && "$bind_address" != "::1" ]]; then
+    if probe 127.0.0.1 "$listen_port"; then
+      say "已有 Easy 服务监听 127.0.0.1:$listen_port。请连接现有隧道或调整已有服务的访问入口。"
+      say "EV_ELSEWHERE_$nonce"
+      exit 0
+    fi
   fi
-fi
-# Identify this user's actual uvicorn process by its entry point and project source.
-# No token, process environment or unrelated listening ports are read.
-other=$(python3 - <<'PY'
+  # Identify this user's actual uvicorn process by its entry point and project source.
+  # No token, process environment or unrelated listening ports are read.
+  other=$(python3 - <<'PY'
 import os
 from pathlib import Path
 for proc in Path("/proc").glob("[0-9]*"):
@@ -93,41 +102,57 @@ for proc in Path("/proc").glob("[0-9]*"):
     except (OSError, ValueError):
         continue
 PY
-)
-if [[ -n "$other" ]]; then
-  say "此 SSH 用户已有 Easy 后端（$other）。请核对现有监听与隧道映射；没有创建第二套服务。"
-  say "EV_ELSEWHERE_$nonce"
-  exit 0
-fi
+  )
+  if [[ -n "$other" ]]; then
+    say "此 SSH 用户已有 Easy 后端（$other）。请核对现有监听与隧道映射；没有创建第二套服务。"
+    say "EV_ELSEWHERE_$nonce"
+    exit 0
+  fi
+  # Existing units may be stopped, masked, or installed outside the user's unit directory.
+  for existing in easy-web-vibecoding.service easy-vibe-desktop.service; do
+    for scope in --user --system; do
+      state=$(systemctl "$scope" show "$existing" --property=LoadState --value 2>/dev/null || true)
+      if [[ -n "$state" && "$state" != not-found ]]; then
+        say "已安装 $existing ($scope)。请检查此服务的状态与监听端口。"
+        say "EV_ELSEWHERE_$nonce"
+        exit 0
+      fi
+    done
+    for file in "$unitdir/$existing" "/etc/systemd/system/$existing" "/etc/systemd/user/$existing" "/usr/lib/systemd/system/$existing" "/usr/lib/systemd/user/$existing"; do
+      if [[ -e "$file" || -L "$file" ]]; then
+        say "已发现服务文件 $file。请检查其配置与运行状态。"
+        say "EV_ELSEWHERE_$nonce"
+        exit 0
+      fi
+    done
+  done
+  if [[ -e "$base" && ! -f "$base/managed-by-easy-vibe" ]]; then die "安装目录已被其他内容使用。"; fi
+  if [[ -e "$conf/env" && ! -f "$base/managed-by-easy-vibe" ]]; then die "已有其他服务凭据。"; fi
+  if [[ -f "$base/listener" ]] && [[ "$(cat "$base/listener")" != "$bind_address $listen_port" ]]; then
+    die "已有桌面管理的服务使用其他监听地址或端口，请核对原配置。"
+  fi
+}
 
+inspect_host
 [[ -e /etc/debian_version && -d /run/systemd/system ]] || die "此自动安装器支持使用 systemd 的 Debian/Ubuntu。"
 for program in sudo systemctl loginctl flock; do command -v "$program" >/dev/null || die "缺少 $program"; done
 python3 -c 'import sys;sys.exit(sys.version_info < (3,10))' || die "需要 Python 3.10 或更新版本。"
-base="$HOME/.local/share/easy-vibe-desktop-service"
-conf="$HOME/.config/easy-vibe-desktop"
-unitdir="$HOME/.config/systemd/user"
-unit="$unitdir/easy-vibe-desktop.service"
-export XDG_RUNTIME_DIR="/run/user/$(id -u)"
-export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
-# The web server and its shells must inherit only the SSH user's privileges.
-for existing in easy-web-vibecoding.service easy-vibe-desktop.service; do
-  if systemctl --quiet is-active "$existing" 2>/dev/null; then die "检测到系统级 $existing，请核对其端口。"; fi
-done
-if [[ -e "$unitdir/easy-web-vibecoding.service" ]]; then die "发现已有 Easy 用户服务，请先核对它的配置和状态。"; fi
-if [[ -e "$unit" ]] && ! grep -Fxq '# Managed by Easy Vibe Desktop' "$unit"; then die "已有同名服务，保留其原配置。"; fi
-if [[ -e "$base" && ! -f "$base/managed-by-easy-vibe" ]]; then die "安装目录已被其他内容使用。"; fi
-if [[ -e "$conf/env" && ! -f "$base/managed-by-easy-vibe" ]]; then die "已有其他服务凭据。"; fi
 
+say "源站未发现 Easy 服务。点击终端工具栏的「确认部署」或输入 INSTALL 继续，直接回车可退出。"
+say "EV_MISSING_$nonce"
+IFS= read -r decision || exit 0
+[[ "$decision" == INSTALL ]] || { say "检测结束。"; exit 0; }
+say "EV_CONFIRMED_$nonce"
+# Serialize installers before touching managed files or requesting sudo. Recheck
+# because a service may have appeared while this user was deciding.
+exec 9<"$HOME"
+flock -n 9 || die "此账户已有部署正在进行，请稍后重新检测。"
+inspect_host
 say "即将在 $(hostname) 上以 $(id -un) 运行服务，监听 $bind_address:$listen_port。"
 say "sudo 用于系统依赖和允许用户服务在退出 SSH 后继续运行。"
 sudo -v || die "sudo 未授权，部署已停止。"
 mkdir -p "$base" "$conf" "$unitdir"
 touch "$base/managed-by-easy-vibe"
-exec 9>"$base/install.lock"
-flock -n 9 || die "此账户已有部署正在进行。"
-if [[ -f "$base/listener" ]] && [[ "$(cat "$base/listener")" != "$bind_address $listen_port" ]]; then
-  die "已有桌面管理的服务使用其他监听地址或端口，请核对原配置。"
-fi
 missing=()
 for package in git python3-venv tmux ca-certificates; do
   if ! dpkg-query -W -f='${Status}' "$package" 2>/dev/null | grep -Fxq 'install ok installed'; then missing+=("$package"); fi

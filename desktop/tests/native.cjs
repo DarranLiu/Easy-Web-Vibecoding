@@ -66,6 +66,9 @@ async function run() {
     const wait=(expr,label)=>until(()=>js(expr),label);
     await wait("document.getElementById('welcome-action') && typeof config !== 'undefined'","workspace loaded");
     await wait("typeof workbench!=='undefined' && !document.getElementById('host-page').hidden && document.querySelectorAll('.host-row').length===2","host library");
+    await js("document.querySelector('#host-page [data-web-layout]').click()");
+    await wait("document.getElementById('session-dialog').open && document.getElementById('web-import').disabled && document.getElementById('web-import-state').textContent.includes('Key')","visible layout entry before login with eligibility reason");
+    await js("document.querySelector('#session-dialog [data-close]').click()");
     const protectedAddress=address.replace("/forward/","/protected/");
     assert.equal(await js("invoke('probe_service',{address:"+JSON.stringify(protectedAddress)+"}).then(r=>r.state)"),"blocked");
     await click("nav-settings"); await wait("document.querySelector('.version-line')?.textContent.includes(document.documentElement.dataset.clientVersion) && !!document.documentElement.dataset.clientVersion","updater settings initialized");
@@ -104,7 +107,9 @@ async function run() {
     await wait("entries.some(e=>e.name==='renamed.txt')","SFTP rename");
     await js("document.querySelector('.tab.active .icon').click()");
     await click("welcome-action");
-    await fill("address",address); await fill("token","invalid"); await click("login");
+    await fill("address",address);await click("service-check");
+    await wait("document.getElementById('login-error').textContent.includes('Easy 服务') && !document.getElementById('deploy-dialog').open","existing service offers login without provisioning");
+    await fill("token","invalid"); await click("login");
     await wait("document.getElementById('login-error').textContent.includes('401')","reject invalid token");
     await fill("token",token); await click("login");
     await wait("document.querySelector('#sessions .session') && document.querySelectorAll('.gpu-card').length===2","authenticated workspace");
@@ -138,10 +143,9 @@ async function run() {
     await wait("gpuBusy===null && document.querySelector('#gpu details[data-key]').open","GPU refresh preserves expanded processes");
     const png=await cdp.call("Page.captureScreenshot",{format:"png"});
     await fs.writeFile(path.resolve(__dirname,"../preview.png"),Buffer.from(png.data,"base64"));
-    await click("session-picker");
-    await wait("!document.getElementById('web-import').disabled","offer from authenticated web key");
+    await wait("document.querySelector('#desk [data-web-layout]').textContent.includes('同步网页布局')","toolbar offers same-key layout");
     assert.equal(await js("read('web-layout-import','desktop_other').then(()=>false,()=>true)"),true);
-    await click("web-import");
+    await js("document.querySelector('#desk [data-web-layout]').click()");
     const screenTab=name=>"[...document.querySelectorAll('#web-screens button')].find(b=>b.textContent.includes("+JSON.stringify(name)+"))";
     await wait("selected==='shell-a' && document.querySelectorAll('.web-grid .surface:not([hidden])').length===2 && document.querySelectorAll('.web-slot').length===2","import four original slots including empty and missing");
     const widths=await js("getComputedStyle(document.getElementById('terminal-host')).gridTemplateColumns.split(' ').map(parseFloat)");
@@ -207,6 +211,9 @@ async function run() {
     await js("const selector=document.getElementById('deploy-profile');selector.value=[...selector.options].find(o=>o.textContent.includes('SSH integration')).value;selector.dispatchEvent(new Event('change'))");
     await fill("deploy-bind","127.0.0.1");await fill("deploy-port","18000");
     await js("document.getElementById('deploy-form').requestSubmit()");
+    await wait("!document.getElementById('deploy-confirm').hidden && tabs.get(selected).ready","source confirmed absent before installation is offered");
+    assert.equal((await js(nativeText)).includes("fixture sudo approval required"),false);
+    await click("deploy-confirm");
     await wait(nativeText+".includes('fixture sudo approval required')","SSH deployment waits for interactive authorization");
     assert.equal(await fs.access(path.join(profile,"new-service-token")).then(()=>true,()=>false),false);
     await js("send(tabs.get(selected),{type:'input',data:'approve\\r'})");

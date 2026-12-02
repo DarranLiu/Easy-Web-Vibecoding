@@ -20,14 +20,14 @@ REV = os.environ["EASY_VIBE_BACKEND_REV"]
 TOKEN = secrets.token_hex(32)
 
 
-def run(port, env=None):
+def run(port, env=None, decision="INSTALL", on_missing=None):
     marker = secrets.token_hex(16)
     master, slave = pty.openpty()
     proc = subprocess.Popen(["bash", str(SCRIPT), "127.0.0.1", str(port), marker, REV],
                             stdin=slave, stdout=slave, stderr=slave, env=env)
     os.close(slave)
     data = b""
-    wrote = False
+    wrote = decided = False
     try:
         deadline = time.monotonic() + 700
         while time.monotonic() < deadline:
@@ -41,6 +41,11 @@ def run(port, env=None):
                 if not block:
                     break
                 data += block
+                if not decided and ("EV_MISSING_" + marker).encode() in data:
+                    if on_missing:
+                        on_missing()
+                    os.write(master, (decision + "\n").encode())
+                    decided = True
                 if not wrote and ("EV_TOKEN_" + marker).encode() in data:
                     os.write(master, (TOKEN + "\n").encode())
                     wrote = True
@@ -69,6 +74,24 @@ def main():
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
+    code, wrote, log = run(port, decision="")
+    assert not code and not wrote and "检测结束" in log and "sudo" not in log, log
+    assert not (Path.home()/".local/share/easy-vibe-desktop-service").exists()
+
+    class Existing(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"types":{"shell":true},"defaultDir":"/tmp"}')
+
+    with http.server.ThreadingHTTPServer(("127.0.0.1", port), Existing, bind_and_activate=False) as server:
+        def appeared():
+            server.server_bind()
+            server.server_activate()
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+        code, wrote, log = run(port, on_missing=appeared)
+        assert not code and not wrote and "EV_EXISTS_" in log and "sudo" not in log, log
+        server.shutdown()
     with tempfile.TemporaryDirectory() as tmp:
         sudo = Path(tmp) / "sudo"
         sudo.write_text("#!/bin/sh\nexit 1\n")
@@ -92,6 +115,10 @@ def main():
         different_port=other.getsockname()[1]
     code, wrote, log = run(different_port)
     assert not code and not wrote and "EV_ELSEWHERE_" in log, log
+    subprocess.run(["systemctl","--user","stop","easy-vibe-desktop.service"],check=True,
+                   env={**os.environ,"XDG_RUNTIME_DIR":f"/run/user/{os.getuid()}","DBUS_SESSION_BUS_ADDRESS":f"unix:path=/run/user/{os.getuid()}/bus"})
+    code, wrote, log = run(port)
+    assert not code and not wrote and "EV_ELSEWHERE_" in log and "EV_MISSING_" not in log and "sudo" not in log, log
     print("Verified collision handling, sudo denial, ordinary-user systemd installation, token login and existing-service reuse.")
 
 

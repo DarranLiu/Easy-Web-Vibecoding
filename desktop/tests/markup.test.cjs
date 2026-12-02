@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const read = name => fs.readFileSync(path.join(__dirname,"../ui",name),"utf8");
-const html = read("index.html"), script = ["workspace.js","workbench.js","tasks.js","web-layout.js"].map(read).join("\n");
+const html = read("index.html"), script = ["workspace.js","workbench.js","tasks.js","web-layout.js","deploy.js","updates.js"].map(read).join("\n");
 test("every desktop action and status has a corresponding element", () => {
   const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map(m => m[1]);
   assert.equal(new Set(ids).size, ids.length);

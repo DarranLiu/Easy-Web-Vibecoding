@@ -101,7 +101,7 @@ const workbench = (() => {
   function stamp(h){const saved=byId(h.id);if(saved){saved.last=Date.now();persist();}}
   function nativeTab(h,sftp=false,deployment=null){
     const target={kind:h.kind,host:h.host || "",user:h.user || "",port:h.port || 22,identity:h.identity || "",known_hosts:h.known_hosts || ""};
-    openTab({id:"native-"+crypto.randomUUID(),title:(deployment?"部署 · ":sftp?"SFTP · ":"")+h.name,native:target,profile:{...h},sftp,deployment,alive:true,type:h.kind});
+    openTab({id:"native-"+crypto.randomUUID(),title:(deployment?"服务检测 · ":sftp?"SFTP · ":"")+h.name,native:target,profile:{...h},sftp,deployment,alive:true,type:h.kind});
   }
   function connectHost(h,sftp=false){
     if(h.kind==="easy"){

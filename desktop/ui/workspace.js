@@ -41,9 +41,9 @@ function createDialog() {
 }
 function clearWorkspace() {
   generation++;
-  window.webLayouts?.reset();
+  config = null; window.webLayouts?.reset();
   for (const tab of [...tabs.values()]) if (!tab.s.native) disposeTab(tab);
-  sessions = []; config = null; sessionsSeq++; gpuBusy = null;
+  sessions = []; sessionsSeq++; gpuBusy = null;
   selected = tabs.has(selected) ? selected : [...tabs.keys()].at(-1) || null;
   workbench.context(tabs.get(selected),true);
   renderSessions(); renderTabs(); panelState();

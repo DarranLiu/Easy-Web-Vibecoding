@@ -41,8 +41,15 @@ window.webLayouts = (() => {
     return box;
   }
   function controls() {
-    $("web-import").disabled = !config || !offer || busy;
-    $("web-import-state").textContent = message || (config ? "" : "用同一服务的访问 Key 登录后可同步。");
+    const eligible = !!(config && offer && !busy);
+    const hint = config ? message : "连接 Easy 工作区并使用网页版相同的访问 Key 登录后可同步。";
+    $("web-import").disabled = !eligible;
+    $("web-import-state").textContent = hint;
+    for (const entry of document.querySelectorAll("[data-web-layout]")) {
+      entry.querySelector("span").textContent = eligible ? "同步网页布局" : "网页布局";
+      entry.title = hint || "查看网页布局同步状态";
+      entry.classList.toggle("available",eligible);
+    }
     $("web-check").hidden = !config || busy;
   }
   function reset() {
@@ -62,7 +69,10 @@ window.webLayouts = (() => {
       offer = result.available ? result.device : null;
       message = offer ? "已找到此 Key 绑定的网页布局。" : result.reason;
     } catch (error) {
-      if (seq === request && host === generation) message = "无法读取布局绑定 · " + errorText(error);
+      if (seq === request && host === generation) {
+        const reason = errorText(error);
+        message = reason.includes("HTTP 404") ? "当前 Easy 服务未提供按 Key 读取布局的接口。请核对网页版所连接的服务及其版本。" : "无法读取布局绑定 · " + reason;
+      }
     } finally {
       if (seq === request && host === generation) { busy = false; controls(); }
     }
@@ -231,6 +241,15 @@ window.webLayouts = (() => {
       if (host === generation && Array.isArray(data.workspaces)) { groups = data.workspaces; tree(); }
     }).catch(() => {});
   }
+  for (const entry of document.querySelectorAll("[data-web-layout]")) entry.onclick = async () => {
+    if (config && offer && !busy) {
+      await importLayout();
+      if (config && !offer && !busy) workbench.sessionPicker();
+    } else {
+      workbench.sessionPicker();
+      controls();
+    }
+  };
   action("web-import",importLayout); action("web-check",check);
   action("web-unmaximize",() => { if (screen) { screen.maximized = null; activate(screen); } });
   $("web-tree-search").oninput = tree;

@@ -143,11 +143,16 @@ async def terminal(request):
     split = greeting.index("研".encode()) + 1
     await socket.send_bytes(greeting[:split])
     await socket.send_bytes(greeting[split:])
+    sid = request.match_info["sid"]
+    if sid in request.app["history"]:
+        await socket.send_bytes(request.app["history"][sid])
     async for packet in socket:
         if packet.type == web.WSMsgType.TEXT:
             msg = packet.json()
             if msg["type"] == "input":
-                await socket.send_bytes(msg["data"].encode())
+                chunk = msg["data"].encode()
+                request.app["history"][sid] = (request.app["history"].get(sid, b"") + chunk)[-8192:]
+                await socket.send_bytes(chunk)
             elif msg["type"] == "resize" and msg["cols"] >= 8 and msg["rows"] >= 2:
                 request.app["sizes"].append((msg["cols"],msg["rows"]))
     return socket
@@ -193,6 +198,7 @@ async def reverse_proxy(request):
 async def main():
     app = web.Application(middlewares=[authorize])
     app["sizes"] = []
+    app["history"] = {}
     app.add_routes(routes)
     runner = web.AppRunner(app)
     await runner.setup()
