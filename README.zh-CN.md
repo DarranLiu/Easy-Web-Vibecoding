@@ -10,6 +10,14 @@
   <img src="https://img.shields.io/badge/Python-3.10%2B-blue" alt="Python 3.10+">
 </p>
 
+## Windows 桌面预览版
+
+[下载 Windows x64 Preview 12](https://github.com/DarranLiu/Easy-Web-Vibecoding/releases/tag/desktop-v0.1.0-preview.12) · [源码与构建指南](https://github.com/DarranLiu/Easy-Web-Vibecoding/blob/desktop/windows-rust/desktop/README.md) · [试用反馈](https://github.com/DarranLiu/Easy-Web-Vibecoding/discussions/8)
+
+首次使用：在发行页的 Assets 下载 ZIP，解压后运行 `easy-vibe-desktop.exe`。需要 Windows 10/11 x64 和 Microsoft Edge WebView2 Runtime。已有客户端可从底部的 **客户端更新** 检查新版。
+
+欢迎试用和参与 Rust / WebView2 开发。安装或使用体验可以发到讨论区，也欢迎开 Issue 或提交 PR 一起完善客户端。
+
 ![多终端工作台、屏幕标签与工作区会话树](docs/images/workspace.png)
 
 **Claude Code · Codex · Antigravity · OpenCode · 自定义 CLI · 普通终端**
