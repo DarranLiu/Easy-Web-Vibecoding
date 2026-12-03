@@ -10,6 +10,14 @@
   <img src="https://img.shields.io/badge/Python-3.10%2B-blue" alt="Python 3.10+">
 </p>
 
+## Windows desktop preview
+
+[Download Preview 12 for Windows x64](https://github.com/DarranLiu/Easy-Web-Vibecoding/releases/tag/desktop-v0.1.0-preview.12) · [Source and build guide](https://github.com/DarranLiu/Easy-Web-Vibecoding/blob/desktop/windows-rust/desktop/README.md) · [Share feedback](https://github.com/DarranLiu/Easy-Web-Vibecoding/discussions/8)
+
+First install: download the ZIP from the release assets, extract it, and run `easy-vibe-desktop.exe`. Requires Windows 10/11 x64 and Microsoft Edge WebView2 Runtime. Already installed? Open **Client Update** at the bottom of the app.
+
+Testers and Rust/WebView2 contributors are welcome. Share setup feedback in the discussion, or open an issue or PR to help improve the desktop app.
+
 ![Three terminals, screen tabs and the workspace tree](docs/images/en/workspace.png)
 
 **Claude Code · Codex · Antigravity · OpenCode · Custom CLIs · Shell**
