@@ -91,8 +91,11 @@ test('actual browser, upload API, WebSocket, tmux and IME keep a reference and C
     const socket = active.ws, original = socket.send.bind(socket);
     socket.send = value => {
       const item = JSON.parse(value);
-      // tmux may request secondary device attributes just after the socket opens.
-      if (item.type === 'input' && !/^\x1b\[>\d+;\d+;\d+c$/.test(item.data)) compositionWire.push(item.data);
+      // Attachment can request DA and OSC 10/11 colors even after the socket
+      // opens. Exclude only complete terminal replies, never surrounding input.
+      const device = /^\x1b\[(?:\?1;2|>\d+;\d+;\d+)c$/;
+      const color = /^\x1b\]1[01];rgb:[0-9a-f]{4}\/[0-9a-f]{4}\/[0-9a-f]{4}(?:\x07|\x1b\\)$/i;
+      if (item.type === 'input' && !device.test(item.data) && !color.test(item.data)) compositionWire.push(item.data);
       original(value);
     };
   });

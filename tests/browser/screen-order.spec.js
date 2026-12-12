@@ -73,11 +73,14 @@ test('keyboard reordering preserves focused tab and ordinary arrows still change
   await page.locator('[data-screen="first"]').focus();
   await page.keyboard.press('Control+Shift+ArrowRight');
   await expect.poll(() => order(page)).toEqual(['second', 'first', 'third']);
+  // The new order renders before persistence unlocks the next keyboard move.
+  await expect(page.locator('[data-screen="first"]')).toBeEnabled();
   await expect(page.locator('[data-screen="first"]')).toBeFocused();
   await unchanged(page);
   await page.keyboard.press('Control+Shift+ArrowLeft');
   await expect.poll(() => order(page)).toEqual(['first', 'second', 'third']);
   await expect(page.locator('[data-screen="first"]')).toBeEnabled();
+  await expect(page.locator('[data-screen="first"]')).toBeFocused();
   await page.keyboard.press('ArrowRight');
   await expect(page.locator('[data-screen="second"]')).toHaveAttribute('aria-selected', 'true');
   noNative(fixture);
