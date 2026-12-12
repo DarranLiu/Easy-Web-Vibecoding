@@ -86,6 +86,16 @@ test('actual browser, upload API, WebSocket, tmux and IME keep a reference and C
   expect(create.status(), await create.text()).toBe(200);
   await page.goto(base + '/?ui=bridge');
   await page.waitForFunction(() => window.ccWorkspace?.ready && active?.ws?.readyState === 1);
+  await page.evaluate(() => {
+    window.compositionWire = [];
+    const socket = active.ws, original = socket.send.bind(socket);
+    socket.send = value => {
+      const item = JSON.parse(value);
+      // tmux may request secondary device attributes just after the socket opens.
+      if (item.type === 'input' && !/^\x1b\[>\d+;\d+;\d+c$/.test(item.data)) compositionWire.push(item.data);
+      original(value);
+    };
+  });
   await page.getByRole('button', { name: '上传参考文件' }).click();
   await page.locator('#reference-input').setInputFiles({ name: '参考资料.txt', mimeType: 'text/plain', buffer: Buffer.from('isolated example') });
   const response = page.waitForResponse(response => response.url().endsWith('/api/term/reference') && response.request().method() === 'POST');
@@ -93,18 +103,19 @@ test('actual browser, upload API, WebSocket, tmux and IME keep a reference and C
   const uploaded = await (await response).json();
   expect(fs.readFileSync(uploaded.path, 'utf8')).toBe('isolated example');
   expect(path.dirname(uploaded.path)).toBe(path.join(work, '.cc-web-uploads'));
-  await expect(page.locator('#reference-modal')).toBeHidden();
+  await expect.poll(() => page.evaluate(() => document.getElementById('reference-modal').classList.contains('hidden') ? null : ({
+    dialog: topModal()?.id, state: active.inputState, connection: active.connectionState,
+    status: document.querySelector('#reference-modal [role=status]')?.textContent,
+  }))).toBeNull();
   const text = () => page.evaluate(() => {
     const buffer = active.term.buffer.active;
     return Array.from({ length: buffer.length }, (_, i) => buffer.getLine(i)?.translateToString(true) || '').join('\n');
   });
   await expect.poll(async () => (await text()).replace(/\n/g, '')).toContain(uploaded.path);
-  await page.evaluate(() => active.term.focus());
-  await page.evaluate(() => {
-    window.compositionWire = [];
-    const socket = active.ws, original = socket.send.bind(socket);
-    socket.send = value => { const item = JSON.parse(value); if (item.type === 'input') compositionWire.push(item.data); original(value); };
-  });
+  await expect(page.locator('.xterm-helper-textarea')).toBeFocused();
+  const paste = await page.evaluate(() => compositionWire.splice(0));
+  expect(paste).toHaveLength(1);
+  expect(paste[0].replace(/^\x1b\[200~/, '').replace(/\x1b\[201~$/, '')).toBe(" '" + uploaded.path + "' ");
   const cdp = await page.context().newCDPSession(page);
   await cdp.send('Input.imeSetComposition', { text: 'nihao', selectionStart: 5, selectionEnd: 5 });
   await cdp.send('Input.insertText', { text: '你好' });
@@ -127,4 +138,18 @@ test('actual browser, upload API, WebSocket, tmux and IME keep a reference and C
   expect(fs.readFileSync(second.path, 'utf8')).toBe('direct clipboard');
   await expect(page.locator('#reference-modal')).toBeHidden();
   await expect.poll(async () => (await text()).replace(/\n/g, '')).toContain(second.path);
+  await test.step('a double-width paste wrapping on the bottom row keeps the entire character', async () => {
+    // Fill the isolated shell's unsent draft. Leave one cell for the last
+    // wide character, which must wrap intact rather than being erased.
+    await page.evaluate(() => {
+      const t = active.term;
+      t.paste('a'.repeat(t.cols * t.rows + 15) + 'WrapMarker');
+    });
+    await expect.poll(async () => (await text()).replace(/\n/g, '')).toContain('WrapMarker');
+    await page.evaluate(() => {
+      const t = active.term, pad = (2 * t.cols - t.buffer.active.cursorX - 7) % t.cols;
+      t.paste('a'.repeat(pad) + '跨行中文.end');
+    });
+    await expect.poll(async () => (await text()).replace(/ ?\n/g, '')).toContain('跨行中文.end');
+  });
 });

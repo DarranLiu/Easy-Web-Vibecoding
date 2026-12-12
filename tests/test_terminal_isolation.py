@@ -168,6 +168,7 @@ class TerminalIsolationTests(unittest.TestCase):
 
     def test_new_and_restarted_api_terminals_share_guarded_launch_path(self):
         for kind in (*terminal_launch.AGENTS, "shell"):
+            entries = {}
             tab = {"id": "fixture", "cwd": str(self.root), "type": kind, "mode": "new"}
             request = Mock(json=AsyncMock(return_value={"cwd": str(self.root), "type": kind}))
             with self.subTest(kind=kind), patch.object(main, "safe_resolve", return_value=self.root), patch.object(
@@ -175,11 +176,12 @@ class TerminalIsolationTests(unittest.TestCase):
             ), patch.object(main.tmux_mgr, "start_session") as start, patch.object(
                 main.tmux_mgr, "session_exists", return_value=False
             ), patch.object(main.tmux_mgr, "list_sessions", return_value=[]), patch.object(
-                main.store, "add_tab"
-            ), patch.object(main.store, "get_tab", return_value=tab), patch.object(main.store, "update_tab"), patch.object(
+                main.store, "add_tab", side_effect=lambda row: entries.update({row["id"]: row})
+            ), patch.object(main.store, "get_tab", side_effect=entries.get), patch.object(main.store, "update_tab"), patch.object(
                 main.terminal_restart, "_inspect", return_value={"ready": True, "expected": "saved-exact-id"}
             ), patch.object(main.terminal_restart, "restart_locked", return_value={**tab, "alive": True, "resumed": True}) as resume:
                 asyncio.run(main.create_session(request, None))
+                self.assertEqual(entries["fixture"]["type"], kind)
                 self.assertEqual(start.call_args.args[2], main._launch_cmd(kind, "new"))
                 result = main.start_session("fixture", None)
                 if kind == "shell":

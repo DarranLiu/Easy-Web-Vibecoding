@@ -60,7 +60,7 @@ def missing(live_ids):
         if sid in live_ids:
             continue
         try:
-            with sessions.lock(sid, "operation", blocking=False):
+            with sessions.observe_operation(sid):
                 value = sessions.load(sid, suffix=SUFFIX)
                 if value.get("boot") == sessions.boot_id():
                     disarm(sid)

@@ -100,6 +100,16 @@
   const addScreenButton = button("Plus", "新建屏幕", createScreen);
   addScreenButton.id = "ws-screen-add";
   $("ws-screen-strip").append(addScreenButton);
+  const tabStrip = $("ws-screen-tabs");
+  function revealSelectedScreen() {
+    tabStrip.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+  if (window.ResizeObserver) new ResizeObserver(revealSelectedScreen).observe(tabStrip);
+  tabStrip.addEventListener("wheel", event => {
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.deltaX || !event.deltaY || tabStrip.scrollWidth <= tabStrip.clientWidth) return;
+    event.preventDefault();
+    tabStrip.scrollLeft += event.deltaY * (event.deltaMode === 1 ? 24 : event.deltaMode === 2 ? tabStrip.clientWidth : 1);
+  }, { passive: false });
   const renameScreenButton = button("Pencil", "重命名屏幕", () => renameScreen(), "ws-icon ws-screen-rename");
   const renameScreenLabel = document.createElement("span"); renameScreenLabel.textContent = "重命名";
   renameScreenButton.append(renameScreenLabel);
@@ -165,10 +175,10 @@
   function interacted(sid) {
     for (const space of workspaces) if (space.members.includes(sid)) touchWorkspace(space);
   }
-  function activeTime(space, now) {
+  function activeTime(space, now, members) {
     const validTime = value => Number.isFinite(Number(value)) ? Math.min(now, Math.max(0, Number(value))) : 0;
     return Math.max(validTime(usage[space.id]), validTime(space.lastUsed * 1000),
-      ...state.tabs.filter(tab => space.members.includes(tab.id)).map(tab => validTime(statusOf(tab).updatedAt * 1000)));
+      ...members.map(tab => validTime(statusOf(tab).updatedAt * 1000)));
   }
   const workspaceNames = new Intl.Collator("zh-CN", { numeric: true, sensitivity: "base" });
   let treeState = readTreeState(), treeSaveTimer = null, restoreTreeScroll = true, navigationPending = false;
@@ -186,6 +196,12 @@
   sidebar.className = "ws-sidebar";
   sidebar.innerHTML = '<div class="ws-section-head"><span>工作区</span><div id="ws-space-tools"></div></div><label class="ws-tree-search">' + uiIcon("Search") + '<input id="ws-session-search" type="search" placeholder="搜索会话" aria-label="搜索工作区或会话" autocomplete="off"></label><nav id="ws-workspace-list" class="ws-workspace-list" aria-label="工作区与终端"></nav><div id="ws-save-indicator" class="ws-save-indicator" role="status"></div><div id="ws-sidebar-actions" class="ws-sidebar-actions"></div>';
   $("sidebar").insertBefore(sidebar, $("sidebar").querySelector(".workspace-nav"));
+  const workspaceList = $("ws-workspace-list");
+  workspaceList.setAttribute("aria-busy", "true");
+  const retryWorkspaces = button("RefreshCw", "重新读取工作区", sessionsChanged, "ws-group-retry");
+  retryWorkspaces.append("工作区未同步 · 重试");
+  retryWorkspaces.hidden = true;
+  workspaceList.before(retryWorkspaces);
   const workspaceSort = document.createElement("select"); workspaceSort.id = "ws-workspace-sort";
   workspaceSort.setAttribute("aria-label", "工作区排序"); workspaceSort.title = "工作区排序（置顶优先）";
   workspaceSort.innerHTML = '<option value="activity">最近活跃</option><option value="name">名称 A–Z</option>';
@@ -250,7 +266,10 @@
   const deckButton = button("PanelRight", "任务面板", () => toggleDeck(), "tb-btn");
   deckButton.id = "ws-deck-toggle"; deckButton.setAttribute("aria-controls", "ws-deck");
   $("workspace-header").querySelector(".workspace-actions").append(deckButton);
-  const mobileDeck = button("PanelRight", "任务与工作区", () => openPanel("fleet"), "icon-btn ws-mobile-deck");
+  const mobileDeck = button("PanelRight", "任务与工作区", () => {
+    if (panel === "files" && editor) { toggleDeck(true); closeDrawer(); }
+    else openPanel(panel);
+  }, "icon-btn ws-mobile-deck");
   mobileDeck.id = "ws-mobile-deck";
   $("topbar").insertBefore(mobileDeck, $("topbar-tools"));
   const searchButton = button("TextSearch", "搜索终端历史", openHistory, "hdr-btn");
@@ -272,15 +291,17 @@
   }
   placePrimaryActions();
   mqMobile.addEventListener("change", placePrimaryActions);
-  // Compact chrome for landscape and the visual viewport above a soft keyboard.
+  // Leave a gap between thresholds so a sliding browser toolbar can't flap the UI.
   function updateChromeHeight() {
     const viewport = window.visualViewport;
     if (viewport && viewport.scale > 1.05) return;
-    document.body.classList.toggle("ws-compact-height", mqMobile.matches && (viewport?.height || innerHeight) < 560);
+    const compact = document.body.classList.contains("ws-compact-height");
+    document.body.classList.toggle("ws-compact-height", mqMobile.matches && (viewport?.height || innerHeight) < (compact ? 580 : 530));
   }
   updateChromeHeight();
   window.visualViewport?.addEventListener("resize", updateChromeHeight);
   window.addEventListener("resize", updateChromeHeight);
+  mqMobile.addEventListener("change", updateChromeHeight);
   const deck = document.createElement("aside");
   deck.id = "ws-deck"; deck.className = "ws-deck"; deck.setAttribute("aria-label", "任务面板");
   deck.innerHTML = '<div class="ws-deck-head"><span class="ws-deck-title" id="ws-deck-title">任务</span><span id="ws-deck-updated" class="ws-count"></span><div id="ws-deck-actions"></div></div><div id="ws-deck-tabs" class="ws-deck-tabs" role="tablist" aria-label="工作区面板"></div><div id="ws-deck-content" class="ws-deck-content" role="tabpanel"></div>';
@@ -376,11 +397,17 @@
     $("ws-split-directions").append(el);
   }
   $("ws-split-search").oninput = renderSplitPicker;
-  $("ws-split-apply").onclick = async () => {
+  $("ws-split-apply").onclick = () => applySplit(false);
+  async function applySplit(move) {
     const el = $("ws-split-apply");
     if (el.disabled || applyingLayout || switching || splitPending || device !== deviceKey()) return;
     const selected = [...splitSelection], limit = mqMobile.matches ? 1 : MAX_PANES;
     if (!selected.length || selected.length > limit) return;
+    const other = mqMobile.matches && screens.find(screen => screen.id !== activeScreen && screen.panes.includes(selected[0]));
+    if (other && !move) {
+      closeLayer(splitModal, () => switchScreen(other.id));
+      return;
+    }
     const targetDevice = device;
     splitPending = true;
     renderNavigation();
@@ -404,7 +431,7 @@
       renderNavigation();
       if (device !== deviceKey()) await restoreDeviceLayout();
     }
-  };
+  }
   splitModal.addEventListener("click", event => { if (event.target === splitModal && !applyingLayout && !splitPending) closeLayer(splitModal); });
   for (const id of ["header-split", "btn-split"]) {
     $(id).onclick = openSplitPicker;
@@ -431,7 +458,8 @@
     if (modal && !wasMobile) deck.__ccReturnFocus = document.activeElement;
     document.body.classList.toggle("deck-closed", !open);
     deckScrim.hidden = !modal;
-    $("main").inert = modal; $("sidebar").inert = modal;
+    $("main").inert = modal;
+    $("sidebar").inert = modal || (mqMobile.matches && !document.body.classList.contains("drawer-open"));
     if (modal) {
       deck.dataset.modalLayer = "true"; deck.setAttribute("role", "dialog"); deck.setAttribute("aria-modal", "true");
       if (!wasMobile) $("ws-deck-tabs").querySelector('[aria-selected="true"]')?.focus({ preventScroll: true });
@@ -669,12 +697,14 @@
   function renderScreens() {
     const tabs = $("ws-screen-tabs"), existing = new Map([...tabs.children].map(el => [el.dataset.screen, el]));
     const focused = tabs.contains(document.activeElement) ? document.activeElement : null;
-    let index = 0;
+    let index = 0, reveal = false;
     for (const screen of screens) {
       let el = existing.get(screen.id);
       if (!el) {
         el = document.createElement("button"); el.type = "button"; el.dataset.screen = screen.id;
-        el.setAttribute("role", "tab"); el.onclick = () => { if (performance.now() >= suppressScreenClickUntil) switchScreen(screen.id); };
+        el.setAttribute("role", "tab"); el.onclick = event => {
+          if (performance.now() >= suppressScreenClickUntil) switchScreen(screen.id, event.detail > 0);
+        };
         el.ondblclick = () => renameScreen(screen.id); el.setAttribute("aria-keyshortcuts", "F2 Control+Shift+ArrowLeft Control+Shift+ArrowRight");
         el.oncontextmenu = event => { event.preventDefault(); openScreenOrder(screen.id); };
         addScreenReorderTarget(el, screen.id);
@@ -682,17 +712,27 @@
         el.innerHTML = '<span class="ws-screen-name"></span><small></small>';
         tabs.append(el);
       }
-      el.querySelector("span").textContent = screen.name;
-      el.querySelector("small").textContent = screen.panes.filter(Boolean).length + " / " + (mqMobile.matches ? 1 : MAX_PANES);
-      el.setAttribute("aria-selected", String(screen.id === activeScreen));
-      el.tabIndex = screen.id === activeScreen ? 0 : -1;
-      el.title = screen.name + " · 拖动排序 · 双击重命名"; el.disabled = switching || splitPending || navigationPending || !initialized;
-      el.draggable = !mqMobile.matches && !screenOrderBlocked();
-      if (tabs.children[index] !== el) tabs.insertBefore(el, tabs.children[index] || null);
+      const name = el.querySelector(".ws-screen-name"), size = el.querySelector("small");
+      const count = screen.panes.filter(Boolean).length + " / " + (mqMobile.matches ? 1 : MAX_PANES);
+      if (name.textContent !== screen.name) { name.textContent = screen.name; reveal = true; }
+      if (size.textContent !== count) size.textContent = count;
+      const selected = screen.id === activeScreen;
+      if (el.getAttribute("aria-selected") !== String(selected)) {
+        el.setAttribute("aria-selected", String(selected));
+        el.tabIndex = selected ? 0 : -1;
+        if (selected) reveal = true;
+      }
+      const title = mqMobile.matches ? screen.name : screen.name + " · 拖动排序 · 双击重命名";
+      if (el.title !== title) el.title = title;
+      el.disabled = switching || splitPending || navigationPending || !initialized;
+      const draggable = !mqMobile.matches && !screenOrderBlocked();
+      if (el.draggable !== draggable) el.draggable = draggable;
+      if (tabs.children[index] !== el) { tabs.insertBefore(el, tabs.children[index] || null); reveal = true; }
       index++;
       existing.delete(screen.id);
     }
     for (const el of existing.values()) el.remove();
+    if (reveal) requestAnimationFrame(revealSelectedScreen);
     if (focused?.isConnected && !focused.disabled && document.activeElement !== focused) focused.focus({ preventScroll: true });
     const tools = [...$("ws-screen-tools").children], busy = switching || splitPending || navigationPending || !initialized;
     tools.forEach(el => { el.disabled = busy; });
@@ -700,7 +740,8 @@
     tools[1].disabled ||= screens.length <= 1;
     orderScreenButton.disabled ||= screens.length <= 1 || screenOrderBlocked();
     $("ws-layout-user").disabled = busy;
-    $("ws-layout-user").innerHTML = uiIcon("UserRound") + '<span>' + esc(layoutUser || (tokenBinding ? "Token 布局" : "本机")) + '</span>';
+    const userLabel = layoutUser || (tokenBinding ? "Token 布局" : "本机");
+    if ($("ws-layout-user").textContent !== userLabel) $("ws-layout-user").innerHTML = uiIcon("UserRound") + '<span>' + esc(userLabel) + '</span>';
     $("ws-layout-user").title = tokenBinding ? "此访问 Token 的布局 · 电脑与手机分别保存" : "布局用户 · " + (layoutUser || "仅本机");
     $("ws-user-local").textContent = tokenBinding ? "使用默认布局" : "仅使用本机布局";
     $("ws-layout-user").setAttribute("aria-label", "绑定布局用户");
@@ -715,21 +756,19 @@
     if (!orderModal.classList.contains("hidden")) renderScreenOrder();
   }
 
-  async function editScreens(edit, { reconcile = true, localNavigation = false } = {}) {
+  async function editScreens(edit, { reconcile = true } = {}) {
     if (!initialized || switching || applyingLayout || splitPending || navigationPending || openingTab || sessionLaunchBusy || device !== deviceKey()) return false;
     const originalDevice = device;
     splitPending = true; renderNavigation();
     try {
       let synchronized = await persist();
-      if (!synchronized && !localNavigation && conflict) {
+      if (!synchronized && conflict) {
         synchronized = await resolveLayoutConflict();
         if (!synchronized) return false;
       }
       if (device !== originalDevice) { showToast("已另存并切换布局，请重新执行当前操作"); return false; }
       if (device !== deviceKey()) return false;
-      // A conflicting layout must not be overwritten, but its existing screens
-      // remain usable. Only screen selection can continue in the local journal.
-      if (!synchronized && !(localNavigation && conflict && !tokenPromptOpen)) {
+      if (!synchronized) {
         showToast("布局尚未同步，请先使用“重新载入屏幕布局”处理后再修改");
         return false;
       }
@@ -742,23 +781,37 @@
       }
       layoutChanged();
       let saved = await persist();
-      if (!saved && !localNavigation && conflict) saved = await resolveLayoutConflict();
-      if (!saved && localNavigation) showToast("已在本机切换屏幕；布局尚未同步，未覆盖服务器布局");
+      if (!saved && conflict) saved = await resolveLayoutConflict();
       if (reconcile) {
-        $("ws-screen-tabs").querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
-        if (activeScreen === screens[screens.length - 1]?.id) addScreenButton.scrollIntoView({ block: "nearest", inline: "nearest" });
+        revealSelectedScreen();
       }
       return saved;
     } catch (error) { notify(error); return false; }
     finally { applyingLayout = false; splitPending = false; renderNavigation(); if (device !== deviceKey()) await restoreDeviceLayout(); syncTerminalContinuity(); }
   }
 
-  async function switchScreen(id) {
-    if (!screens.some(screen => screen.id === id)) return;
-    if (id === activeScreen) { window.ccUnread?.enter(active); return; }
-    const saved = await editScreens(() => { activeScreen = id; return true; }, { localNavigation: true });
-    if (activeScreen === id) window.ccUnread?.enter(active);
-    return saved;
+  async function switchScreen(id, pointer = false) {
+    if (!initialized || switching || applyingLayout || splitPending || navigationPending || openingTab ||
+        sessionLaunchBusy || tokenPromptOpen || resolvingLayout || device !== deviceKey()) return false;
+    if (!screens.some(screen => screen.id === id)) return false;
+    // Changing which saved screen is visible is local navigation. No network
+    // wait may hold the tab strip disabled or restore focus after a later click.
+    if (id !== activeScreen) {
+      packedSnapshot();
+      activeScreen = id;
+      applyingLayout = true;
+      try { reconcilePanes(screens.find(screen => screen.id === id)); }
+      finally { applyingLayout = false; }
+      layoutChanged(false);
+      if (activeGroupId()) revealActiveSession(); else renderNavigation();
+      revealSelectedScreen();
+      syncTerminalContinuity();
+      if (conflict) showToast("已在本机切换屏幕；布局尚未同步，未覆盖服务器布局");
+      else void persist();
+    }
+    if (pointer && !COARSE && !topModal() && active?.term && !active.dead) active.term.focus();
+    window.ccUnread?.enter(active);
+    return true;
   }
 
   function screenOrderBlocked() {
@@ -906,7 +959,49 @@
     for (const type of ["mousedown", "touchstart"]) el.addEventListener(type, event => event.stopPropagation());
     el.addEventListener("dragstart", event => { event.preventDefault(); event.stopPropagation(); });
     pane.el.querySelector(".pane-expand").after(el);
+    const more = button("Ellipsis", "窗格操作", () => openPaneCommands(pane, more), "ws-icon pane-more");
+    more.setAttribute("aria-haspopup", "dialog");
+    for (const type of ["mousedown", "touchstart"]) more.addEventListener(type, event => event.stopPropagation());
+    pane.el.querySelector(".pane-x").before(more);
     pane.el.querySelector(".pane-bar").title = "拖到其他窗格交换位置，或拖到屏幕标签移动";
+  }
+
+  function openPaneCommands(pane, trigger) {
+    const generation = pane.gen, sid = pane.tab?.id || pane.savedId;
+    const dialog = document.createElement("div");
+    dialog.className = "modal hidden pane-commands";
+    dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("aria-modal", "true");
+    dialog.setAttribute("aria-label", "窗格操作");
+    dialog.innerHTML = '<div class="modal-box ws-user-box"><div class="modal-head"><h3></h3></div><div class="ws-session-commands"></div></div>';
+    dialog.querySelector("h3").textContent = pane.el.querySelector(".pane-name").textContent;
+    const close = () => {
+      document.removeEventListener("keydown", escape, true);
+      closeLayer(dialog, () => dialog.remove());
+    };
+    const escape = event => {
+      if (event.key !== "Escape" || event.isComposing || topModal() !== dialog) return;
+      event.preventDefault(); event.stopImmediatePropagation(); close();
+    };
+    dialog.querySelector(".modal-head").append(button("X", "关闭窗格操作", close));
+    for (const [selector, icon, text] of [
+      [".ws-pane-move", "MoveRight", "移到其他屏幕"], [".pane-swap", "ArrowLeftRight", "与下一格交换位置"],
+      [".pane-clone", "CopyPlus", "克隆上下文到新窗口"], [".pane-restart", "RotateCw", "重启并恢复原会话"]
+    ]) {
+      const target = pane.el.querySelector(selector);
+      if (target.getClientRects().length || target.classList.contains("hidden") || (selector === ".pane-swap" && panes.length === 1)) continue;
+      const option = button(icon, text, () => {
+        close();
+        if (!panes.includes(pane) || pane.gen !== generation || (pane.tab?.id || pane.savedId) !== sid ||
+            target.disabled || target.classList.contains("hidden")) return showToast("窗口状态已变化，请重新选择");
+        trigger.focus({ preventScroll: true }); target.click();
+      }, "ws-row");
+      option.disabled = target.disabled;
+      option.append(document.createTextNode(text)); dialog.querySelector(".ws-session-commands").append(option);
+    }
+    dialog.onclick = e => { if (e.target === dialog) close(); };
+    document.addEventListener("keydown", escape, true);
+    document.body.append(dialog); openLayer(dialog, true);
   }
 
   function paneMoveContext(pane) {
@@ -1174,7 +1269,8 @@
       }
       splitSelection = selected.filter(id => state.tabs.some(item => item.id === id));
       const limit = mqMobile.matches ? 1 : MAX_PANES;
-      if (tab && splitSelection.length < limit) splitSelection.push(tab.id);
+      if (tab && mqMobile.matches) splitSelection = [tab.id];
+      else if (tab && splitSelection.length < limit) splitSelection.push(tab.id);
       splitDirection = direction; $("ws-split-search").value = tab ? "" : query;
       renderSplitPicker(); openLayer(splitModal, true);
       if (tab && !splitSelection.includes(tab.id)) showToast("终端已创建，分屏已满，请先取消一个选择");
@@ -1193,10 +1289,12 @@
       const row = document.createElement("label"); row.className = "ws-split-row";
       const agent = tab.resumeAgent || tab.type || "shell";
       row.dataset.agent = agent;
-      const checkbox = document.createElement("input"); checkbox.type = "checkbox"; checkbox.dataset.session = tab.id;
+      const checkbox = document.createElement("input"); checkbox.type = mqMobile.matches ? "radio" : "checkbox"; checkbox.dataset.session = tab.id;
+      if (mqMobile.matches) checkbox.name = "mobile-terminal";
       checkbox.checked = splitSelection.includes(tab.id);
       checkbox.setAttribute("aria-label", displayName(tab));
       checkbox.onchange = () => {
+        if (mqMobile.matches) { splitSelection = [tab.id]; updateSplitCounter(); return; }
         if (checkbox.checked && splitSelection.length >= limit) { checkbox.checked = false; $("ws-split-state").textContent = "最多 " + limit + " 个终端"; return; }
         splitSelection = checkbox.checked ? [...splitSelection, tab.id] : splitSelection.filter(id => id !== tab.id);
         updateSplitCounter();
@@ -1221,6 +1319,8 @@
       const empty = document.createElement("div"); empty.className = "ws-split-empty"; empty.textContent = "没有匹配的终端";
       $("ws-split-list").append(empty);
     }
+    $("ws-split-title").textContent = mqMobile.matches ? "切换终端" : "选择分屏终端";
+    $("ws-split-directions").hidden = mqMobile.matches;
     for (const el of $("ws-split-directions").children) el.setAttribute("aria-pressed", String(el.dataset.direction === splitDirection));
     updateSplitCounter();
   }
@@ -1230,6 +1330,16 @@
     $("ws-split-state").textContent = splitSelection.length + " / " + (mqMobile.matches ? 1 : MAX_PANES) + (moved ? " · 移入 " + moved + " 个" : "");
     $("ws-split-apply").querySelector("span").textContent = moved ? "移入并分屏" : "分屏显示";
     $("ws-split-apply").disabled = !splitSelection.length;
+    if (mqMobile.matches) {
+      $("ws-split-state").textContent = splitSelection.length + " / 1";
+      $("ws-split-apply").querySelector("span").textContent = moved ? "前往该屏幕" : "切换终端";
+      const slot = $("ws-split-backup");
+      slot.replaceChildren();
+      if (moved) {
+        const move = button("ArrowRight", "移入当前屏幕", () => applySplit(true), "btn-sm");
+        move.append("移入当前"); slot.append(move);
+      }
+    }
   }
 
   async function openTreeSession(id) {
@@ -1384,6 +1494,27 @@
     }
   }
 
+  function showOffline(next, id, tab) {
+    if (next.term) teardownPane(next, true);
+    next.tab = tab || null; next.savedId = id;
+    next.el.querySelector(".pane-name").textContent = tab ? displayName(tab) : id;
+    next.el.querySelector(".pane-conn").textContent = tab ? "已停止" : "不可用";
+    next.host.innerHTML = '<div class="ws-offline-pane"><span></span></div>';
+    next.host.querySelector("span").textContent = tab ? "会话已停止" : "原终端已移除或暂不可用";
+    const action = button(tab ? "RotateCw" : "PanelsTopLeft", tab ? "恢复原对话" : "选择其他终端", () => {
+      focusPane(next, false);
+      if (tab) openTreeSession(id); else openSplitPicker();
+    }, "btn-sm");
+    const label = document.createElement("span"); label.textContent = tab ? "恢复原对话" : "选择其他终端";
+    action.append(label); next.host.firstChild.append(action);
+    if (tab) paneHeader(next);
+    else {
+      next.el.querySelector(".pane-agent").hidden = true;
+      next.el.dataset.agent = "empty";
+    }
+    setStatus("closed", tab ? "已停止" : "不可用", next);
+  }
+
   function reconcilePanes(value) {
     const ids = value.panes.slice(0, mqMobile.matches ? 1 : MAX_PANES);
     const existing = [...panes], used = new Set(), wanted = ids.map(id => {
@@ -1394,7 +1525,7 @@
     maximizedPane = null;
     for (const pane of existing) if (!used.has(pane)) teardownPane(pane);
     panes = existing.filter(p => used.has(p));
-    active = null; ctrlArmed = false; updateCtrlCap();
+    active = null; resetCtrl();
     localStorage.setItem("cc_pane_dir", value.direction || "auto");
     gridFr = { cols: [0, 1].map(i => value.ratios?.cols?.[i] || 1), rows: [0, 1, 2, 3].map(i => value.ratios?.rows?.[i] || 1) };
     localStorage.setItem("cc_pane_fr", JSON.stringify(gridFr));
@@ -1404,19 +1535,7 @@
       if (id) {
         const tab = state.tabs.find(tab => tab.id === id);
         if (tab?.alive) attachTerminal(tab, next);
-        else {
-          next.tab = tab || null; next.savedId = id;
-          next.el.querySelector(".pane-name").textContent = tab ? displayName(tab) : id;
-          next.el.querySelector(".pane-conn").textContent = tab ? "已停止" : "不可用";
-          next.host.innerHTML = '<div class="ws-offline-pane"><span></span></div>';
-          next.host.querySelector("span").textContent = tab ? "会话已停止" : "原终端已移除或暂不可用";
-          const action = button(tab ? "RotateCw" : "PanelsTopLeft", tab ? "恢复原对话" : "选择其他终端", () => {
-            focusPane(next, false);
-            if (tab) openTreeSession(id); else openSplitPicker();
-          }, "btn-sm");
-          const label = document.createElement("span"); label.textContent = tab ? "恢复原对话" : "选择其他终端";
-          action.append(label); next.host.firstChild.append(action);
-        }
+        else showOffline(next, id, tab);
       }
       return next;
     });
@@ -1578,12 +1697,12 @@
     }).catch(() => {}).finally(() => { if (checkpointKey === key) { checkpointKey = ""; checkpointSaving = null; } });
   }
 
-  function layoutChanged() {
+  function layoutChanged(render = true) {
     if (!initialized || switching || applyingLayout || !view) return;
     dirty = true; changeVersion++;
     journal(packedSnapshot(), true);
     clearTimeout(saveTimer); saveTimer = setTimeout(persist, 400);
-    renderNavigation();
+    if (render) renderNavigation();
   }
 
   async function selectWorkspace(wid, force = false) {
@@ -1688,17 +1807,20 @@
     const pane = paneOfTab(tab.id), index = panes.indexOf(pane), phase = tab.alive ? statusOf(tab).phase : "offline";
     const agent = tab.resumeAgent || tab.type || "shell";
     row.classList.toggle("is-active", !!pane && pane === active);
-    const signature = JSON.stringify([displayName(tab), tab.cwd, agent, tab.alive, phase, index, pane === active, navigationPending, splitPending, switching, applyingLayout, renamingSessions.has(tab.id)]);
+    const name = displayName(tab), agentName = typeLabel(agent, tab);
+    const signature = JSON.stringify([name, tab.cwd, agent, agentName, tab.alive, phase, index, pane === active, navigationPending, splitPending, switching, applyingLayout, renamingSessions.has(tab.id)]);
     if (row.dataset.signature === signature) return row;
     row.dataset.signature = signature; row.dataset.phase = phase; row.dataset.agent = agent; row.classList.toggle("is-visible", !!pane);
     const open = row.firstElementChild, split = row.lastElementChild;
-    const status = phases[phase] || "未知", agentName = typeLabel(agent);
-    open.innerHTML = '<span class="ws-session-dot" aria-hidden="true"></span><span class="ws-session-main"><span class="ws-session-name">' + esc(displayName(tab)) + '</span></span>' + (pane ? '<span class="ws-pane-badge">' + (index + 1) + '</span>' : "");
+    const status = phases[phase] || "未知", same = matchesAgentName(name, agent, agentName);
+    open.innerHTML = '<span class="ws-session-dot" aria-hidden="true"></span><span class="ws-session-main"><span class="ws-session-name' + (same ? ' ws-agent-tag' : '') + '">' + esc(name) + '</span></span>' + (pane ? '<span class="ws-pane-badge">' + (index + 1) + '</span>' : "");
     const meta = row.querySelector(".ws-session-meta");
-    meta.innerHTML = '<span class="ws-agent-tag">' + esc(agentName) + '</span> · ' + esc(status);
+    meta.innerHTML = '<span class="ws-session-phase">' + esc(status) + '</span>' + (same ? '' : '<span class="ws-agent-tag">' + esc(agentName) + '</span>');
     meta.title = agentName + ' · ' + status;
-    open.title = displayName(tab) + " · " + agentName + " · " + status + (pane ? " · 窗格 " + (index + 1) : "") + "\n" + (tab.cwd || "");
-    open.setAttribute("aria-label", (tab.alive ? "打开 " : "启动并恢复 ") + displayName(tab) + "，" + agentName + "，" + status + (pane ? "，窗格 " + (index + 1) : ""));
+    const details = [name, ...(same ? [] : [agentName]), status];
+    if (pane) details.push("窗格 " + (index + 1));
+    open.title = details.join(" · ") + "\n" + (tab.cwd || "");
+    open.setAttribute("aria-label", (tab.alive ? "打开 " : "启动并恢复 ") + details.join("，"));
     open.setAttribute("aria-current", String(!!pane && pane === active));
     open.disabled = navigationPending || splitPending || switching || applyingLayout;
     const rename = row.querySelector(".ws-session-rename");
@@ -1763,31 +1885,47 @@
     renderScreens();
     const list = $("ws-workspace-list"), query = $("ws-session-search").value.trim().toLowerCase();
     const focusedControl = list.contains(document.activeElement) ? document.activeElement : null;
-    const now = Date.now(), ranks = new Map(workspaces.map(space => [space.id, activeTime(space, now)]));
-    const online = new Map(workspaces.map(space => [space.id, Number(state.tabs.some(tab => tab.alive && space.members.includes(tab.id)))]));
+    const now = Date.now(), ranks = new Map(), online = new Map(), byId = new Map();
+    const membersBySpace = new Map();
+    state.tabs.forEach((tab, index) => byId.set(tab.id, { tab, index }));
+    for (const space of workspaces) {
+      const members = space.members.map(id => byId.get(id)).filter(Boolean)
+        .sort((a,b) => a.index - b.index).map(item => item.tab);
+      membersBySpace.set(space.id, members);
+      ranks.set(space.id, activeTime(space, now, members));
+      online.set(space.id, Number(members.some(tab => tab.alive)));
+    }
     workspaceSort.value = treeState.sort;
     const groups = [...workspaces].sort((a, b) => Number(b.pinned) - Number(a.pinned) || (treeState.sort === "name"
       ? workspaceNames.compare(a.name, b.name) || a.id.localeCompare(b.id)
       : ranks.get(b.id) - ranks.get(a.id) || online.get(b.id) - online.get(a.id)));
     const assigned = new Set(workspaces.flatMap(space => space.members));
-    const unassigned = state.tabs.filter(tab => !assigned.has(tab.id));
-    if (unassigned.length) groups.push({ id: "_unassigned", name: "未分组", cwd: "", members: unassigned.map(tab => tab.id) });
+    const unassigned = workspacesLoaded || !retryWorkspaces.hidden ? state.tabs.filter(tab => !assigned.has(tab.id)) : [];
+    if (unassigned.length) groups.push({ id: "_unassigned", name: workspacesLoaded ? "未分组" : "全部终端", cwd: "", members: unassigned.map(tab => tab.id) });
     const wanted = [], activeGroup = activeGroupId();
+    if (restoreTreeScroll && initialized && workspacesLoaded && activeGroup &&
+        !Object.prototype.hasOwnProperty.call(treeState.expanded, activeGroup)) {
+      treeState.expanded[activeGroup] = true;
+    }
     for (const space of groups) {
       let group = treeGroups.get(space.id);
       if (!group) { group = makeTreeGroup(space.id); treeGroups.set(space.id, group); }
-      const members = state.tabs.filter(tab => space.members.includes(tab.id));
+      const members = membersBySpace.get(space.id) || unassigned;
       const matchesGroup = space.name.toLowerCase().includes(query);
       const tabs = members.filter(tab => !query || matchesGroup || (displayName(tab) + " " + tab.cwd + " " + typeLabel(tab.type)).toLowerCase().includes(query));
-      group.root.hidden = !!query && !matchesGroup && !tabs.length;
-      const expanded = !!query || !!treeState.expanded[space.id];
+      const hidden = !!query && !matchesGroup && !tabs.length;
+      if (group.root.hidden !== hidden) group.root.hidden = hidden;
+      const expanded = !workspacesLoaded || !!query || !!treeState.expanded[space.id];
       const count = members.filter(tab => tab.alive).length, attention = members.filter(tab => ["needs_attention", "error"].includes(statusOf(tab).phase)).length;
-      const heading = uiIcon(expanded ? "ChevronDown" : "ChevronRight") + uiIcon(space.pinned ? "Pin" : "Folder") + '<span class="ws-workspace-main"><b>' + esc(space.name) + '</b><small>' + count + ' 在线 · ' + members.length + ' 个窗口</small></span>' + (attention ? '<span class="ws-count attention" title="需要处理">' + attention + '</span>' : "");
-      if (group.header.innerHTML !== heading) group.header.innerHTML = heading;
-      group.header.title = space.name + (space.cwd ? "\n" + space.cwd : ""); group.header.setAttribute("aria-label", space.name);
-      group.header.setAttribute("aria-current", String(space.id === current?.id)); group.header.setAttribute("aria-expanded", String(expanded));
+      const signature = JSON.stringify([expanded, space.pinned, space.name, space.cwd, count, members.length, attention, space.id === current?.id]);
+      if (group.heading !== signature) {
+        group.heading = signature;
+        group.header.innerHTML = uiIcon(expanded ? "ChevronDown" : "ChevronRight") + uiIcon(space.pinned ? "Pin" : "Folder") + '<span class="ws-workspace-main"><b>' + esc(space.name) + '</b><small>' + count + ' 在线 · ' + members.length + ' 个窗口</small></span>' + (attention ? '<span class="ws-count attention" title="需要处理">' + attention + '</span>' : "");
+        group.header.title = space.name + (space.cwd ? "\n" + space.cwd : ""); group.header.setAttribute("aria-label", space.name);
+        group.header.setAttribute("aria-current", String(space.id === current?.id)); group.header.setAttribute("aria-expanded", String(expanded));
+        group.body.hidden = !expanded;
+      }
       group.header.classList.toggle("has-active-session", space.id === activeGroup);
-      group.body.hidden = !expanded;
       const showStopped = !!query || !!treeState.stopped[space.id];
       const collapsedSig = !expanded && !query ? tabs.map(tab => tab.id + ":" + Number(!!tab.alive)).join(",") + "|" + Number(showStopped) : "";
       if (!collapsedSig || group.root.dataset.collapsedSig !== collapsedSig || group.rows.size !== tabs.length) {
@@ -1800,11 +1938,13 @@
         group.stoppedToggle.setAttribute("aria-label", "已停止 · " + stopped.length);
         const stoppedLabel = uiIcon(showStopped ? "ChevronDown" : "ChevronRight") + '<span>已停止 · ' + stopped.length + '</span>';
         if (group.stoppedToggle.innerHTML !== stoppedLabel) group.stoppedToggle.innerHTML = stoppedLabel;
-        for (const [id, row] of group.rows) if (!members.some(tab => tab.id === id)) { row.remove(); group.rows.delete(id); }
+        const memberIds = new Set(members.map(tab => tab.id));
+        for (const [id, row] of group.rows) if (!memberIds.has(id)) { row.remove(); group.rows.delete(id); }
       }
       wanted.push(group.root);
     }
-    for (const [id, group] of treeGroups) if (!groups.some(space => space.id === id)) { group.root.remove(); treeGroups.delete(id); }
+    const groupIds = new Set(groups.map(space => space.id));
+    for (const [id, group] of treeGroups) if (!groupIds.has(id)) { group.root.remove(); treeGroups.delete(id); }
     orderChildren(list, wanted);
     if (focusedControl?.isConnected && document.activeElement !== focusedControl) focusedControl.focus({ preventScroll: true });
     list.dataset.empty = String(!wanted.some(el => !el.hidden));
@@ -1843,25 +1983,37 @@
     renderNavigation();
     if (refreshing || document.hidden || tokenPromptOpen) return;
     refreshing = true;
+    retryWorkspaces.disabled = true;
     try {
-      if (!initialized || (layoutOffline && Date.now() >= restoreRetryAt)) await restoreDeviceLayout();
-      const data = await api("/api/workspaces", {}, 0);
-      if (!Array.isArray(data.workspaces)) return;
-      workspaces = data.workspaces; workspacesLoaded = true;
-      if (!current) {
+      const restore = !initialized || (layoutOffline && Date.now() >= restoreRetryAt);
+      // The workspace list and saved panes are independent. A failed folder
+      // lookup must not suppress connection updates or overwrite group choices.
+      const [, result] = await Promise.allSettled([
+        restore ? restoreDeviceLayout() : null, layoutRequest("/api/workspaces"),
+      ]);
+      const groups = result.value?.workspaces;
+      retryWorkspaces.hidden = Array.isArray(groups);
+      if (Array.isArray(groups)) { workspaces = groups; workspacesLoaded = true; }
+      if (!current && workspacesLoaded) {
         const previous = localStorage.getItem("cc_workspace_active");
         const target = workspaces.find(space => space.id === previous) || workspaces.find(space => space.members.includes(active?.tab?.id)) || workspaces[0];
         if (target) await selectWorkspace(target.id, true);
-      } else {
+      } else if (current) {
         const latest = workspaces.find(space => space.id === current?.id);
         if (latest) current = latest;
         else { current = null; if (workspaces[0]) await selectWorkspace(workspaces[0].id, true); }
       }
+      workspaceList.setAttribute("aria-busy", "false");
+      if (!current || !retryWorkspaces.hidden) renderNavigation();
       if (Date.now() - lastRefresh > 5000) {
         window.ccUnread?.refresh();
-        const data = await api("/api/fleet", {}, 0);
+        const sequence = tabsLoadSeq;
+        const data = await layoutRequest("/api/fleet");
+        if (sequence !== tabsLoadSeq || !Array.isArray(data.sessions)) return;
         fleet = data.sessions || []; events = data.events || []; lastRefresh = Date.now();
-        for (const tab of state.tabs) { const fresh = fleet.find(item => item.id === tab.id); if (fresh) tab.activity = fresh.activity; }
+        if (!switching && !applyingLayout && !splitPending && !sessionLaunchBusy && !navigationPending && !openingTab) {
+          if (acceptInventory(fleet)) { renderTabs(); updateRestartControls(); }
+        }
         $("ws-deck-updated").textContent = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
         $("ws-deck-updated").title = "本地状态检查时间";
       }
@@ -1872,7 +2024,11 @@
       renderNavigation();
       if (panel === "fleet" || panel === "activity") await renderPanel();
     } catch (error) { $("ws-deck-updated").textContent = "离线"; }
-    finally { refreshing = false; syncTerminalContinuity(); }
+    finally {
+      refreshing = false; retryWorkspaces.disabled = false;
+      workspaceList.setAttribute("aria-busy", "false");
+      syncTerminalContinuity();
+    }
   }
 
   function message(text, failed = false, retry) {
@@ -1885,7 +2041,8 @@
     if (editor?.saving) { showToast("文件正在保存，请稍后再切换"); return false; }
     if (!editor?.dirty) return true;
     if (leavingEditor) return false;
-    leavingEditor = uiConfirm("放弃未保存的修改？", editor.path);
+    leavingEditor = uiDialog({ title: "放弃未保存的修改？", message: editor.path, destructive: true,
+      okLabel: "放弃修改", cancelLabel: "继续编辑", icon: "!" });
     try { return !!(await leavingEditor); } finally { leavingEditor = null; }
   }
 
@@ -2182,14 +2339,25 @@
       const row = document.createElement("button"); row.className = "ws-row"; row.setAttribute("role", "option"); row.setAttribute("aria-selected", String(index === paletteIndex));
       row.id = "ws-palette-option-" + index; row.tabIndex = -1;
       row.innerHTML = uiIcon(item.icon) + '<span>' + esc(item.label) + '</span><small>' + esc(item.kind || "命令") + '</small>';
-      row.onclick = () => { closeLayer(palette, () => { Promise.resolve(item.action()).catch(notify); }); };
+      row.onclick = () => {
+        const origin = palette.__ccReturnFocus;
+        closeLayer(palette, () => {
+          const result = item.action();
+          const next = topModal();
+          if (next && next !== deck && origin?.isConnected) next.__ccReturnFocus = origin;
+          Promise.resolve(result).catch(notify);
+        }, false);
+      };
       $("ws-palette-list").append(row);
     });
     $("ws-palette-empty").hidden = !!paletteActions.length;
     if (paletteActions.length) $("ws-palette-input").setAttribute("aria-activedescendant", "ws-palette-option-" + paletteIndex);
     else $("ws-palette-input").removeAttribute("aria-activedescendant");
   }
-  function openPalette() { paletteIndex = 0; $("ws-palette-input").value = ""; renderPalette(); openLayer(palette); setTimeout(() => { if (topModal() === palette) $("ws-palette-input").focus(); }, 20); }
+  function openPalette() {
+    paletteIndex = 0; $("ws-palette-input").value = ""; renderPalette(); openLayer(palette);
+    if (topModal() === palette) $("ws-palette-input").focus({ preventScroll: true });
+  }
   function openHistory() {
     if (!active?.tab?.alive) { showToast("未连接活动终端"); return; }
     historyTarget = active.tab.id; historySequence++;
@@ -2250,6 +2418,7 @@
   window.addEventListener("pagehide", checkpoint);
   window.addEventListener("beforeunload", event => { if (editor?.dirty) { event.preventDefault(); event.returnValue = ""; } });
   window.ccWorkspace = {
+    showOffline,
     sessionsChanged, layoutChanged, beforeOpen, openSplitPicker, interacted, revealActiveSession, paneCreated, idOpenContext, openById, placeClonedSession,
     async terminalCreated(tab) {
       if (current && !current.members.includes(tab.id)) {
@@ -2257,7 +2426,10 @@
       }
     },
     focusChanged() {
-      interacted(active?.tab?.id); renderNavigation(); layoutChanged(); revealActiveSession();
+      if (applyingLayout || switching) return;
+      interacted(active?.tab?.id);
+      layoutChanged(false);
+      if (initialized && activeGroupId()) revealActiveSession(); else renderNavigation();
       if (initialized && !switching && !applyingLayout && !splitPending) window.ccUnread?.enter(active);
     },
     get current() { return current; }, get ready() { return initialized && !switching && !applyingLayout && device === deviceKey(); }, persist,

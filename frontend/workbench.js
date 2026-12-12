@@ -42,10 +42,26 @@
   const searchGroup = document.createElement("div"); searchGroup.className = "workbench-search-group";
   const toolbar = document.createElement("div"); toolbar.className = "workbench-actions";
   toolbar.setAttribute("role", "group"); toolbar.setAttribute("aria-label", "屏幕与终端操作");
+  const mobileActions = ["btn-gpu-m", "btn-versions-m", "ws-mobile-deck"].map(id => remember($(id)));
+  const manageScreens = command("ws-screen-more", "Ellipsis", "屏幕管理", () =>
+    expandScreens(manageScreens.getAttribute("aria-expanded") !== "true"));
+  manageScreens.setAttribute("aria-controls", "ws-screen-tools ws-layout-user");
+  function expandScreens(open) {
+    screens.classList.toggle("managing", open);
+    manageScreens.setAttribute("aria-expanded", String(open));
+  }
+  screens.addEventListener("keydown", e => {
+    if (e.key === "Escape" && screens.classList.contains("managing")) {
+      e.preventDefault(); e.stopPropagation(); expandScreens(false); manageScreens.focus();
+    }
+  });
+  document.addEventListener("pointerdown", e => {
+    if (screens.classList.contains("managing") && !screens.contains(e.target)) expandScreens(false);
+  }, true);
   const context = document.createElement("div"); context.className = "workbench-context";
   const contextLabel = document.createElement("span"); contextLabel.textContent = "当前窗口"; context.append(contextLabel);
   const sidebar = document.querySelector(".ws-sidebar"); sidebar.querySelector(".ws-tree-search").after(context);
-  for (const [id, text] of [["header-new", "新终端"], ["header-split", "分屏"], ["btn-copy-session-id", "会话 ID"], ["btn-reference", "参考文件"], ["btn-files", "路径预览"], ["btn-permissions", "运行权限"], ["btn-gpu", "资源"], ["btn-versions", "版本与更新"], ["ws-deck-toggle", "检查器"]]) label(id, text);
+  for (const [id, text] of [["header-new", "新终端"], ["header-split", "分屏"], ["btn-copy-session-id", "会话 ID"], ["btn-reference", "参考文件"], ["btn-files", "浏览文件"], ["btn-permissions", "运行权限"], ["btn-gpu", "资源"], ["btn-versions", "版本与更新"], ["ws-deck-toggle", "检查器"]]) label(id, text);
   $("header-new").classList.add("workbench-new");
   const directions = document.createElement("div"); directions.className = "workbench-directions";
   directions.setAttribute("role", "group"); directions.setAttribute("aria-label", "分屏排列");
@@ -60,11 +76,16 @@
   syncDirection();
 
   function place() {
+    expandScreens(false);
+    label("btn-split", mqMobile.matches ? "切换终端" : "选择分屏终端");
     if (mqMobile.matches) {
       for (const el of originals.keys()) restore(el);
+      $("ws-screen-strip").after(manageScreens, ...mobileActions);
       syncGroup.remove(); searchGroup.remove(); toolbar.remove(); lookup.remove();
       context.hidden = true;
     } else {
+      manageScreens.remove();
+      for (const el of mobileActions) restore(el);
       root.insertBefore(header, $("body")); root.insertBefore(screens, $("body"));
       crumb.prepend($("btn-sidebar"), brand); crumb.append(profile, syncGroup);
       syncGroup.append(save, sync);

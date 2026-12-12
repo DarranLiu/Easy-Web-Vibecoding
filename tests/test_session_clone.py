@@ -121,7 +121,7 @@ class SessionCloneTests(unittest.TestCase):
             started.append((sid, cwd, launch_cmd, opts))
             return f"cc_{sid}"
 
-        with patch.object(tmux_mgr, "session_exists", return_value=True), patch.object(
+        with patch.object(tmux_mgr, "session_exists", side_effect=lambda name: name.lstrip("=") == "cc_src001"), patch.object(
             restart, "_existing_pane", return_value=None
         ), patch.object(tmux_mgr, "_tmux", side_effect=fake_tmux), patch.object(
             tmux_mgr, "start_session", side_effect=fake_start

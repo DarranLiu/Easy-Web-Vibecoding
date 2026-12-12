@@ -3,7 +3,7 @@ const path = require('node:path');
 const frontend = process.env.WEBCC_FRONTEND || path.resolve(__dirname, '../../frontend');
 
 async function workspace(page, theme = 'dark', options = {}) {
-  const errors = [], requests = [];
+  const errors = [], requests = [], created = [];
   page.on('pageerror', error => errors.push(error.message));
   const tabs = [
     { id: 'demo01', name: 'API workspace', cwd: '/workspace/demo', type: 'shell', alive: true, activity: { phase: 'online', source: 'tmux' } },
@@ -171,7 +171,7 @@ async function workspace(page, theme = 'dark', options = {}) {
               quickCommands: matchedHarness.quickCommands || [],
             } : {}),
           };
-          tabs.push(tab); return ok(tab);
+          tabs.push(tab); created.push(tab.id); return ok(tab);
         }
         if (options.slowSessions) await new Promise(resolve => setTimeout(resolve, 300));
         return ok({ sessions: tabs, groups: {}, manualGroups: [] });
@@ -333,7 +333,7 @@ async function workspace(page, theme = 'dark', options = {}) {
   if (!options.workspacesFailure) await page.waitForFunction(() => window.ccWorkspace?.current);
   await page.evaluate(() => document.fonts.ready);
   await page.evaluate(() => new Promise(resolve => active?.term ? active.term.write('API workspace\r\n\r\n\x1b[32mPASS\x1b[0m terminal history\r\n\x1b[32mPASS\x1b[0m session recovery\r\n\r\n~/workspace/demo $ npm test\r\nAll checks passed.\r\n', resolve) : resolve()));
-  return { errors, requests, layouts, spaces, tabs, changeFile: () => { edit.etag = 'external'; } };
+  return { errors, requests, layouts, spaces, tabs, created, changeFile: () => { edit.etag = 'external'; } };
 }
 
 module.exports = { workspace };

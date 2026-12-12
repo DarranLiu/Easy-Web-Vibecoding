@@ -69,14 +69,24 @@ def _file(sid, suffix, root=None):
 
 
 @contextmanager
-def lock(sid, kind="state", root=None, blocking=True):
+def lock(sid, kind="state", root=None, blocking=True, *, shared=False):
     fd = os.open(_file(sid, "." + kind + ".lock", root),
                  os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
+        mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
+        fcntl.flock(fd, mode | (0 if blocking else fcntl.LOCK_NB))
         yield
     finally:
         os.close(fd)
+
+
+@contextmanager
+def observe_operation(sid):
+    """Inspect identity without letting a management operation change the pane."""
+    # Observers can update snapshot metadata, so serialize them separately.
+    # Their shared operation lock is compatible with WebSocket input probes.
+    with lock(sid, "operation", blocking=False, shared=True), lock(sid, "observer", blocking=False):
+        yield
 
 
 def load(sid, root=None, suffix=".json"):

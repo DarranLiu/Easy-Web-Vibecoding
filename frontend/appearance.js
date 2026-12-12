@@ -4,6 +4,15 @@
   if (document.documentElement.dataset.ui !== "bridge") return;
   const key = "cc_terminal_effects";
   const styleKey = "cc_terminal_style";
+  const densityKey = "cc_ui_density";
+  function setDensity(value) {
+    const density = value === "comfortable" ? value : "compact";
+    document.documentElement.dataset.density = density;
+    for (const button of document.querySelectorAll("#cc-density button")) {
+      button.setAttribute("aria-pressed", String(button.value === density));
+    }
+    scheduleWorkspaceFit(true);
+  }
   const styles = { graphite: "石墨", glass: "雾色玻璃" };
   const choices = { off: "关闭", aurora: "Aurora 边缘流光", sweep: "Sweep 光标拖尾", combined: "流光与拖尾" };
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
@@ -189,6 +198,19 @@
     const section = document.createElement("section"); section.className = "cc-appearance-settings";
     section.innerHTML = '<div class="ws-setting"><label for="cc-style-select">界面风格</label><select id="cc-style-select"></select></div><div class="ws-setting"><label for="cc-effect-select">终端动效</label><select id="cc-effect-select"></select></div><div class="ws-setting cc-effect-strength"><label for="cc-effect-strength">动效强度</label><input id="cc-effect-strength" type="range" min="10" max="70" step="5"><output id="cc-effect-value" for="cc-effect-strength"></output></div><div id="cc-effect-state" class="cc-effect-state" role="status"></div>';
     const styleSelect = section.querySelector("#cc-style-select");
+    const density = document.createElement("div"); density.className = "ws-setting";
+    density.innerHTML = '<span>界面密度</span><div class="ws-segments" id="cc-density" role="group" aria-label="界面密度"></div>';
+    for (const [value, text] of [["compact", "紧凑"], ["comfortable", "舒适"]]) {
+      const button = document.createElement("button");
+      button.type = "button"; button.value = value; button.textContent = text;
+      button.setAttribute("aria-pressed", String(document.documentElement.dataset.density === value));
+      button.onclick = () => {
+        setDensity(value);
+        try { localStorage.setItem(densityKey, value); } catch (_) {}
+      };
+      density.lastElementChild.append(button);
+    }
+    section.prepend(density);
     for (const [value, name] of Object.entries(styles)) { const option = document.createElement("option"); option.value = value; option.textContent = name; styleSelect.append(option); }
     styleSelect.onchange = () => setStyle(styleSelect.value);
     const select = section.querySelector("#cc-effect-select");
@@ -203,6 +225,7 @@
   navigator.connection?.addEventListener?.("change", refreshStyle);
   document.addEventListener("visibilitychange", () => sync(true));
   window.addEventListener("storage", event => {
+    if (event.storageArea === localStorage && (event.key === densityKey || event.key === null)) setDensity(event.newValue);
     if (event.storageArea === localStorage && (event.key === key || event.key === null)) { preferences = read(); sync(true); }
     if (event.storageArea === localStorage && (event.key === styleKey || event.key === null)) { style = readStyle(); refreshStyle(); }
   });

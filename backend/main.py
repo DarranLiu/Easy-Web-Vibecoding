@@ -20,6 +20,7 @@ import logging
 import mimetypes
 import os
 import pty
+import re
 import secrets
 import uuid
 import shutil
@@ -38,6 +39,7 @@ from fastapi import (
 )
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 
 from backend import codex_usage, config, custom_harnesses, disk, gpu, store, tmux_mgr
 from backend import terminal_launch
@@ -47,6 +49,7 @@ from backend import known_ips
 from backend import workspaces, workspace_tools, agent_activity, reference_uploads
 from backend import presence as presence_store
 from backend import completion_notifications
+from backend import background_jobs, terminal_flow
 from backend.browser_security import BrowserSecurityMiddleware
 
 FRONTEND = Path(__file__).resolve().parent.parent / "frontend"
@@ -55,6 +58,7 @@ app = FastAPI(title="Web CC Terminal")
 app.add_middleware(BrowserSecurityMiddleware)
 AUTH_COOKIE = "cc_web_token"
 SESSION_MAX_AGE = 60 * 60 * 24 * 30
+
 
 @app.middleware("http")
 async def privacy_headers(request: Request, call_next):
@@ -67,19 +71,24 @@ async def privacy_headers(request: Request, call_next):
     return response
 
 
+@app.exception_handler(store.StoreUnavailable)
+async def _unavailable_store(request, exc):
+    return JSONResponse({"detail": str(exc)}, status_code=503, headers={"Cache-Control": "no-store"})
+
+
 async def _track_existing_conversations():
     while True:
         try:
-            await asyncio.to_thread(terminal_restart.snapshot_existing)
+            await asyncio.to_thread(background_jobs.run_due, "identity", 2, terminal_restart.snapshot_existing)
         except (OSError, RuntimeError, ValueError):
             pass
-        await asyncio.sleep(2)
+        await asyncio.sleep(1)
 
 
 async def _restore_conversations():
     while True:
         try:
-            await asyncio.to_thread(terminal_continuity.run_next)
+            await asyncio.to_thread(background_jobs.run_due, "continuity", 1, terminal_continuity.run_next)
         except (OSError, RuntimeError, ValueError):
             pass
         await asyncio.sleep(1)
@@ -88,10 +97,10 @@ async def _restore_conversations():
 async def _track_completions():
     while True:
         try:
-            await asyncio.to_thread(completion_notifications.collect)
+            await asyncio.to_thread(background_jobs.run_due, "completions", 5, completion_notifications.collect)
         except Exception:
             logging.getLogger(__name__).exception("Completion collection failed")
-        await asyncio.sleep(5)
+        await asyncio.sleep(1)
 
 
 @app.on_event("startup")
@@ -407,7 +416,10 @@ async def get_codex_usage(_=Depends(require_auth)):
 
 @app.post("/api/fs/mkdir")
 async def fs_mkdir(request: Request, _=Depends(require_auth)):
-    body = await request.json()
+    return await run_in_threadpool(_fs_mkdir, await _workspace_body(request))
+
+
+def _fs_mkdir(body):
     parent = safe_resolve(body.get("parent", ""))
     name = _safe_name(body.get("name", ""))
     target = parent / name
@@ -422,7 +434,10 @@ async def fs_mkdir(request: Request, _=Depends(require_auth)):
 
 @app.post("/api/fs/rename")
 async def fs_rename(request: Request, _=Depends(require_auth)):
-    body = await request.json()
+    return await run_in_threadpool(_fs_rename, await _workspace_body(request))
+
+
+def _fs_rename(body):
     raw = body.get("path", "")
     p = safe_resolve_entry(raw)
     if _is_root(p):
@@ -440,7 +455,10 @@ async def fs_rename(request: Request, _=Depends(require_auth)):
 
 @app.post("/api/fs/delete")
 async def fs_delete(request: Request, _=Depends(require_auth)):
-    body = await request.json()
+    return await run_in_threadpool(_fs_delete, await _workspace_body(request))
+
+
+def _fs_delete(body):
     raw = body.get("path", "")
     p = safe_resolve_entry(raw)
     if _is_root(p):
@@ -461,7 +479,10 @@ async def fs_delete(request: Request, _=Depends(require_auth)):
 
 @app.post("/api/fs/touch")
 async def fs_touch(request: Request, _=Depends(require_auth)):
-    body = await request.json()
+    return await run_in_threadpool(_fs_touch, await _workspace_body(request))
+
+
+def _fs_touch(body):
     parent = safe_resolve(body.get("parent", ""))
     name = _safe_name(body.get("name", ""))
     target = parent / name
@@ -476,21 +497,50 @@ async def fs_touch(request: Request, _=Depends(require_auth)):
     return {"ok": True, "path": str(target)}
 
 
+def _publish_upload(folder, name, source, *, private_folder=False):
+    # Link a completed file without replacing a concurrently created target.
+    # Keep the entire lifetime of the stream and directory fd on the worker.
+    tmp = ".cc-upload-" + secrets.token_hex(16)
+    try:
+        directory = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            if private_folder:
+                os.fchmod(directory, 0o700)
+            try:
+                os.stat(name, dir_fd=directory, follow_symlinks=False)
+            except FileNotFoundError:
+                pass
+            else:
+                raise FileExistsError
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                         0o600, dir_fd=directory)
+            try:
+                with os.fdopen(fd, "wb") as out:
+                    shutil.copyfileobj(source, out)
+                    out.flush()
+                    os.fsync(out.fileno())
+                os.link(tmp, name, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
+            finally:
+                os.unlink(tmp, dir_fd=directory)
+        finally:
+            os.close(directory)
+    except FileExistsError as exc:
+        raise HTTPException(409, "已存在同名文件，原文件未覆盖") from exc
+    except (ValueError, OSError) as exc:
+        raise HTTPException(500, "文件未能写入，请检查存储空间和目录权限") from exc
+    return {"ok": True, "path": str(folder / name), "name": name}
+
+
 @app.post("/api/fs/upload")
 async def fs_upload(parent: str = Form(...), file: UploadFile = File(...), _=Depends(require_auth)):
-    p = safe_resolve(parent)
-    if not p.is_dir():
-        raise HTTPException(status_code=400, detail="目标不是目录")
     name = _safe_name(os.path.basename(file.filename or ""))
-    target = p / name
-    try:
-        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
-        fd = os.open(target, flags, 0o600)
-        with os.fdopen(fd, "wb") as out:
-            shutil.copyfileobj(file.file, out)
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-    return {"ok": True, "path": str(target), "name": name}
+    def write():
+        folder = safe_resolve(parent)
+        if not folder.is_dir():
+            raise HTTPException(400, "上传目录不存在")
+        return _publish_upload(folder, name, file.file)
+
+    return await run_in_threadpool(write)
 
 
 _IMG_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".heic", ".heif"}
@@ -502,10 +552,10 @@ _CT_EXT = {
 
 
 @app.post("/api/term/image")
-async def term_image(cwd: str = Form(...), file: UploadFile = File(...), _=Depends(require_auth)):
+def term_image(cwd: str = Form(...), file: UploadFile = File(...), _=Depends(require_auth)):
     """Save an image dropped/pasted/picked in the web UI into <cwd>/.cc-web-images/
     and return its absolute path, so the frontend can type that path into the
-    terminal for claude/codex to read."""
+    terminal for claude/codex/antigravity to read."""
     base = safe_resolve(cwd)
     if not base.is_dir():
         raise HTTPException(status_code=400, detail="工作目录无效")
@@ -519,18 +569,10 @@ async def term_image(cwd: str = Form(...), file: UploadFile = File(...), _=Depen
         img_dir.mkdir(mode=0o700, exist_ok=True)
         if img_dir.is_symlink() or not img_dir.is_dir():
             raise HTTPException(status_code=400, detail="图片目录无效")
-        os.chmod(img_dir, 0o700)
         fname = "img-" + datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(3) + ext
-        target = img_dir / fname
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
-        fd = os.open(target, flags, 0o600)
-        with os.fdopen(fd, "wb") as out:
-            shutil.copyfileobj(file.file, out)
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-    return {"ok": True, "path": str(target), "name": fname}
+        return _publish_upload(img_dir, fname, file.file, private_folder=True)
+    except OSError as exc:
+        raise HTTPException(500, "图片目录暂时无法写入") from exc
 
 
 @app.post("/api/term/reference")
@@ -606,15 +648,24 @@ def _adopt_orphans(live: dict):
     """Pull in cc_ tmux sessions that exist but aren't in the store yet."""
     known = {t["id"] for t in store.list_tabs()}
     for sid, s in live.items():
-        if sid not in known:
-            store.add_tab({
-                "id": sid,
-                "cwd": s["cwd"] or "",
-                "type": s.get("type") or "claude",
-                "mode": s["mode"] or "new",
-                "created": s["created"] or _now(),
-                "title": _title(s["cwd"] or sid),
-            })
+        if sid in known or not agent_sessions.SID_RE.fullmatch(sid):
+            continue
+        try:
+            with agent_sessions.observe_operation(sid):
+                # The snapshot may predate a delete or be from halfway through
+                # a new session. Never replace a full launch record with it.
+                if not tmux_mgr.session_exists("=" + tmux_mgr.session_name(sid)):
+                    continue
+                store.add_tab({
+                    "id": sid,
+                    "cwd": s["cwd"] or "",
+                    "type": s.get("type") or "claude",
+                    "mode": s["mode"] or "new",
+                    "created": s["created"] or _now(),
+                    "title": _title(s["cwd"] or sid),
+                })
+        except BlockingIOError:
+            continue
 
 
 def _serialize(live: dict):
@@ -638,6 +689,7 @@ def _serialize(live: dict):
         out.append({**t, **extra, "alive": alive, "attached": live[t["id"]]["attached"] if alive else 0,
                     "resumeAgent": record.get("agent") if record.get("agent") in terminal_launch.AGENTS else None,
                     "codexScrollback": bool(alive and live[t["id"]].get("codexScrollback", False)),
+                    "codexWheel": bool(alive and live[t["id"]].get("codexWheel")),
                     "continuity": terminal_continuity.status(t["id"], alive, record),
                     "activity": agent_activity.status(t["id"], alive, record)})
     out.sort(key=lambda x: x.get("created", ""), reverse=True)
@@ -718,7 +770,10 @@ def workspace_list(_=Depends(require_auth)):
 
 @app.post("/api/workspaces")
 async def workspace_create(request: Request, _=Depends(require_auth)):
-    body = await _workspace_body(request)
+    return await run_in_threadpool(_workspace_create, await _workspace_body(request))
+
+
+def _workspace_create(body):
     path = body.get("cwd") or config.DEFAULT_DIR
     if not isinstance(path, str):
         raise HTTPException(400, "Invalid workspace directory")
@@ -733,10 +788,16 @@ async def workspace_create(request: Request, _=Depends(require_auth)):
         return workspaces.create(body.get("name"), str(cwd), members)
 
 
+def _with_tab_ids(operation, *args):
+    # Read the manifest in the same worker as the SQLite operation; both
+    # may wait for another web process to finish committing its changes.
+    return operation(*args, {t["id"] for t in store.list_tabs()})
+
+
 @app.patch("/api/workspaces/{wid}")
 async def workspace_update(wid: str, request: Request, _=Depends(require_auth)):
     with _workspace_errors():
-        return workspaces.update(wid, await _workspace_body(request), {t["id"] for t in store.list_tabs()})
+        return await run_in_threadpool(_with_tab_ids, workspaces.update, wid, await _workspace_body(request))
 
 
 @app.post("/api/workspaces/{wid}/activate")
@@ -748,7 +809,7 @@ def workspace_activate(wid: str, _=Depends(require_auth)):
 @app.post("/api/workspaces/{wid}/move-session")
 async def workspace_move_session(wid: str, request: Request, _=Depends(require_auth)):
     with _workspace_errors():
-        return workspaces.move_session(wid, await _workspace_body(request), {t["id"] for t in store.list_tabs()})
+        return await run_in_threadpool(_with_tab_ids, workspaces.move_session, wid, await _workspace_body(request))
 
 
 @app.delete("/api/workspaces/{wid}")
@@ -767,7 +828,7 @@ def workspace_layout(wid: str, device: str, _=Depends(require_auth)):
 @app.put("/api/workspaces/{wid}/layout/{device}")
 async def workspace_save_layout(wid: str, device: str, request: Request, _=Depends(require_auth)):
     with _workspace_errors():
-        return workspaces.layout(wid, device, await _workspace_body(request))
+        return await run_in_threadpool(workspaces.layout, wid, device, await _workspace_body(request))
 
 
 @app.get("/api/fleet")
@@ -790,7 +851,7 @@ async def save_token_layout_binding(kind: str, request: Request, _=Depends(requi
     if not config.AUTH_ENABLED:
         raise HTTPException(409, "Token layout binding requires authentication")
     with _workspace_errors():
-        value = workspaces.token_layout_binding(config.TOKEN, kind, await _workspace_body(request))
+        value = await run_in_threadpool(workspaces.token_layout_binding, config.TOKEN, kind, await _workspace_body(request))
         return JSONResponse(value, headers={"Cache-Control": "private, no-store"})
 
 
@@ -808,14 +869,15 @@ def device_layout(device: str, _=Depends(require_auth)):
 
 @app.put("/api/layouts/{device}")
 async def save_device_layout(device: str, request: Request, _=Depends(require_auth)):
+    body = await _workspace_body(request)
     with _workspace_errors():
-        return workspaces.device_layout(device, await _workspace_body(request), {t["id"] for t in store.list_tabs()})
+        return await run_in_threadpool(_with_tab_ids, workspaces.device_layout, device, body)
 
 
 @app.post("/api/fleet/ack")
 async def workspace_ack(request: Request, _=Depends(require_auth)):
     with _workspace_errors():
-        workspaces.acknowledge((await _workspace_body(request)).get("ids"))
+        await run_in_threadpool(workspaces.acknowledge, (await _workspace_body(request)).get("ids"))
         return {"ok": True}
 
 
@@ -829,8 +891,8 @@ def completion_unread(_=Depends(require_auth)):
 @app.post("/api/completions/ack")
 async def completion_ack(request: Request, _=Depends(require_auth)):
     with _workspace_errors():
-        completion_notifications.acknowledge(config.TOKEN if config.AUTH_ENABLED else "local",
-                                             (await _workspace_body(request)).get("ids"))
+        await run_in_threadpool(completion_notifications.acknowledge, config.TOKEN if config.AUTH_ENABLED else "local",
+                                (await _workspace_body(request)).get("ids"))
         return {"ok": True}
 
 
@@ -846,7 +908,7 @@ async def fs_save(request: Request, _=Depends(require_auth)):
     if not isinstance(body.get("path"), str) or not body["path"]:
         raise HTTPException(400, "File path is required")
     with _workspace_errors():
-        return workspace_tools.write_text(safe_resolve(body.get("path", "")), body)
+        return await run_in_threadpool(lambda: workspace_tools.write_text(safe_resolve(body["path"]), body))
 
 
 @app.get("/api/git/status")
@@ -877,7 +939,7 @@ def terminal_history(sid: str, q: str, _=Depends(require_auth)):
 @app.post("/api/groups")
 async def set_group(request: Request, _=Depends(require_auth)):
     body = await request.json()
-    store.set_group_label(body.get("cwd", ""), (body.get("label") or "").strip())
+    await run_in_threadpool(store.set_group_label, body.get("cwd", ""), (body.get("label") or "").strip())
     return {"ok": True}
 
 
@@ -887,30 +949,30 @@ async def manual_group_new(request: Request, _=Depends(require_auth)):
     name = (body.get("name") or "").strip()
     if not name:
         raise HTTPException(status_code=400, detail="分组名不能为空")
-    store.add_manual_group(name)
+    await run_in_threadpool(store.add_manual_group, name)
     return {"ok": True}
 
 
 @app.post("/api/manual-groups/rename")
 async def manual_group_rename(request: Request, _=Depends(require_auth)):
     body = await request.json()
-    store.rename_manual_group(body.get("old", ""), (body.get("new") or "").strip())
+    await run_in_threadpool(store.rename_manual_group, body.get("old", ""), (body.get("new") or "").strip())
     return {"ok": True}
 
 
 @app.post("/api/manual-groups/delete")
 async def manual_group_delete(request: Request, _=Depends(require_auth)):
     body = await request.json()
-    store.remove_manual_group(body.get("name", ""))
+    await run_in_threadpool(store.remove_manual_group, body.get("name", ""))
     return {"ok": True}
 
 
 @app.post("/api/sessions/{sid}/group")
 async def assign_group(sid: str, request: Request, _=Depends(require_auth)):
-    if not store.get_tab(sid):
+    if not await run_in_threadpool(store.get_tab, sid):
         raise HTTPException(status_code=404, detail="没有这个标签")
     body = await request.json()
-    store.update_tab(sid, group=(body.get("group") or "").strip())
+    await run_in_threadpool(store.update_tab, sid, group=(body.get("group") or "").strip())
     return {"ok": True}
 
 
@@ -941,6 +1003,10 @@ def _launch_cmd(ttype: str, mode: str) -> str:
 @app.post("/api/sessions")
 async def create_session(request: Request, _=Depends(require_auth)):
     body = await request.json()
+    return await asyncio.to_thread(_create_session, body)
+
+
+def _create_session(body):
     cwd = body.get("cwd", "")
     ttype = body.get("type", "claude")
     mode = body.get("mode", "new")
@@ -967,27 +1033,24 @@ async def create_session(request: Request, _=Depends(require_auth)):
     if not p.is_dir():
         raise HTTPException(status_code=400, detail="目标不是一个目录")
     sid = tmux_mgr.gen_id()
-    try:
-        if harness:
-            with _harness_errors():
-                launch_cmd = custom_harnesses.build_launch_command(harness, mode)
-            tmux_mgr.start_session(sid, str(p), launch_cmd, {
-                "type": ttype, "mode": mode, "web_scrollback": 0,
-                "alt_scroll": int(bool(harness.get("altScroll"))),
-            })
-        else:
-            tmux_mgr.start_session(sid, str(p), _launch_cmd(ttype, mode), {
-                "type": ttype, "mode": mode, "web_scrollback": int(ttype == "codex" and config.CODEX_SCROLLBACK),
-            })
-    except RuntimeError as e:
-        raise HTTPException(status_code=500, detail=str(e))
     tab = {"id": sid, "cwd": str(p), "type": ttype, "mode": mode, "created": _now(), "title": _title(str(p))}
+    opts = {"type": ttype, "mode": mode, "web_scrollback": int(ttype == "codex" and config.CODEX_SCROLLBACK)}
     if harness:
+        with _harness_errors():
+            launch_cmd = custom_harnesses.build_launch_command(harness, mode)
+        opts["alt_scroll"] = int(bool(harness.get("altScroll")))
         tab["harnessName"] = harness["name"]
         tab["harnessSnapshot"] = custom_harnesses.snapshot_for_tab(harness)
         tab["hasResumeTemplate"] = bool(harness.get("resumeTemplate"))
         tab["quickCommands"] = harness.get("quickCommands") or []
-    store.add_tab(tab)
+    else:
+        launch_cmd = _launch_cmd(ttype, mode)
+    try:
+        tmux_mgr.launch_tab(tab, launch_cmd, opts)
+    except store.StoreUnavailable:
+        raise
+    except RuntimeError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
     return {**tab, "alive": True, "attached": 0, "codexScrollback": ttype == "codex" and config.CODEX_SCROLLBACK}
 
 
@@ -1021,10 +1084,10 @@ async def enqueue_session_restore(sid: str, request: Request, _=Depends(require_
     body = await request.json()
     if not isinstance(body, dict) or not isinstance(body.get("expected"), str):
         raise HTTPException(400, "恢复请求无效")
-    tab = store.get_tab(sid)
+    tab = await run_in_threadpool(store.get_tab, sid)
     if not tab:
         raise HTTPException(404, "没有这个标签")
-    safe_resolve(tab["cwd"])
+    await run_in_threadpool(safe_resolve, tab["cwd"])
     try:
         return await asyncio.to_thread(terminal_continuity.enqueue, sid, body["expected"])
     except terminal_restart.RestartError as exc:
@@ -1104,11 +1167,11 @@ def _start_session(sid):
 
 @app.post("/api/sessions/{sid}/rename")
 async def rename_tab(sid: str, request: Request, _=Depends(require_auth)):
-    if not store.get_tab(sid):
+    if not await run_in_threadpool(store.get_tab, sid):
         raise HTTPException(status_code=404, detail="没有这个标签")
     body = await request.json()
     name = (body.get("name") or "").strip()
-    store.update_tab(sid, name=name)
+    await run_in_threadpool(store.update_tab, sid, name=name)
     return {"ok": True, "name": name}
 
 
@@ -1160,10 +1223,10 @@ def inspect_recovery(sid: str, q: str = "", offset: int = 0, _=Depends(require_a
 async def bind_recovery(sid: str, request: Request, _=Depends(require_auth)):
     body = await _workspace_body(request)
     with _terminal_operation(sid):
-        tab = store.get_tab(sid)
+        tab = await run_in_threadpool(store.get_tab, sid)
         if not tab:
             raise HTTPException(404, "没有这个标签")
-        safe_resolve(tab["cwd"])
+        await run_in_threadpool(safe_resolve, tab["cwd"])
         try:
             return await asyncio.to_thread(terminal_recovery.bind, sid, tab, body)
         except terminal_restart.RestartError as exc:
@@ -1172,7 +1235,7 @@ async def bind_recovery(sid: str, request: Request, _=Depends(require_auth)):
 
 @app.post("/api/sessions/{sid}/restart/bind")
 async def bind_restart(sid: str, request: Request, _=Depends(require_auth)):
-    tab = store.get_tab(sid)
+    tab = await run_in_threadpool(store.get_tab, sid)
     if not tab:
         raise HTTPException(status_code=404, detail="没有这个标签")
     body = await request.json()
@@ -1191,7 +1254,7 @@ async def bind_restart(sid: str, request: Request, _=Depends(require_auth)):
 
 @app.post("/api/sessions/{sid}/restart")
 async def restart_session(sid: str, request: Request, _=Depends(require_auth)):
-    tab = store.get_tab(sid)
+    tab = await run_in_threadpool(store.get_tab, sid)
     if not tab:
         raise HTTPException(status_code=404, detail="没有这个标签")
     body = await request.json()
@@ -1223,7 +1286,7 @@ def inspect_session_clone(sid: str, _=Depends(require_auth)):
 
 @app.post("/api/sessions/{sid}/clone")
 async def create_session_clone(sid: str, request: Request, _=Depends(require_auth)):
-    tab = store.get_tab(sid)
+    tab = await run_in_threadpool(store.get_tab, sid)
     if not tab:
         raise HTTPException(status_code=404, detail="没有这个标签")
     body = await _workspace_body(request)
@@ -1252,7 +1315,8 @@ async def check_agent_versions(request: Request, _=Depends(require_auth)):
     if not isinstance(body, dict):
         raise HTTPException(status_code=400, detail="检测请求无效")
     sid = body.get("sid")
-    if sid is not None and (not isinstance(sid, str) or not agent_sessions.SID_RE.fullmatch(sid) or not store.get_tab(sid)):
+    if sid is not None and (not isinstance(sid, str) or not agent_sessions.SID_RE.fullmatch(sid)
+                            or not await run_in_threadpool(store.get_tab, sid)):
         raise HTTPException(status_code=404, detail="没有这个终端")
     try:
         return await asyncio.to_thread(agent_updates.overview, sid, True)
@@ -1417,6 +1481,9 @@ async def _write_pty_input(fd: int, data: bytes):
                 loop.remove_writer(fd)
 
 
+_SGR_POINTER = re.compile(r"\x1b\[<([0-9]{1,3});[0-9]{1,5};[0-9]{1,5}[Mm]")
+
+
 @app.websocket("/ws/term/{sid}")
 async def ws_term(websocket: WebSocket, sid: str):
     if not check_ws_token(websocket.cookies.get(AUTH_COOKIE, "")):
@@ -1424,10 +1491,12 @@ async def ws_term(websocket: WebSocket, sid: str):
         return
 
     name = tmux_mgr.session_name(sid)
-    if not tmux_mgr.session_exists(name):
+    if not await asyncio.to_thread(tmux_mgr.session_exists, name):
         await websocket.close(code=4404)
         return
 
+    notices = getattr(websocket, "query_params", {}).get("state") == "1"
+    inherited = await asyncio.to_thread(tmux_mgr.history_state, name) if notices else None
     await websocket.accept()
 
     conn_id = secrets.token_hex(6)
@@ -1451,6 +1520,9 @@ async def ws_term(websocket: WebSocket, sid: str):
     # Pause the attachment reader instead of accumulating unbounded output for
     # slow networks. The native tmux session is never stopped or recreated.
     out_queue: asyncio.Queue = asyncio.Queue(maxsize=16)
+    # Opt-in keeps already-open pages and older clients compatible.
+    flow = (terminal_flow.OutputWindow()
+            if getattr(websocket, "query_params", {}).get("flow") == "1" else None)
     reading = True
     ended = False
 
@@ -1469,6 +1541,7 @@ async def ws_term(websocket: WebSocket, sid: str):
             reading = False
 
     loop.add_reader(master_fd, on_readable)
+    wide_cells = terminal_flow.WideCellRefresh(lambda: tmux_mgr.redraw_client(name, pid))
 
     async def pump_out():
         nonlocal reading
@@ -1480,7 +1553,10 @@ async def ws_term(websocket: WebSocket, sid: str):
                     reading = True
                 if data is None:
                     break
+                if flow:
+                    await flow.reserve(len(data))
                 await websocket.send_bytes(data)
+                wide_cells.observe(data)
         except Exception:
             pass
         finally:
@@ -1491,30 +1567,108 @@ async def ws_term(websocket: WebSocket, sid: str):
 
     sender = asyncio.create_task(pump_out())
 
-    scrolled = False  # a successful scroll may have entered tmux copy-mode
+    scrolled = False
+    native_wheel = False
+    history = bool(inherited and inherited[0])
+    input_state = "ready"
+
+    async def report_input(state):
+        nonlocal input_state
+        if notices and input_state != state:
+            input_state = state
+            await websocket.send_json({"type": "input_state", "state": state})
     scroll_state = tmux_mgr.ScrollState()
+    input_queue = asyncio.Queue(maxsize=64) if flow else None
+    pending_input_bytes = 0
+
+    async def handle_input(obj):
+        nonlocal scrolled, native_wheel, history
+        t = obj.get("type")
+        if t != "resize" and terminal_restart.is_mutating(sid):
+            await report_input("locked")
+            return
+        if t == "input_status":
+            await report_input("history" if history else "ready")
+        elif t in {"input", "return_live"}:
+            data = obj.get("data", "") if t == "input" else ""
+            pointer = _SGR_POINTER.fullmatch(data)
+            if pointer:
+                if history:
+                    return
+                # Once a TUI exits, tmux itself can handle native wheel reports
+                # and enter copy-mode. Check once on the next key, not per move.
+                if int(pointer[1]) & 0xC0 == 64:
+                    native_wheel = True
+            else:
+                scroll_state.reset()
+            # Do not change a shared pane on attach. Only a deliberate action
+            # can dismiss history while another client is still attached.
+            if not pointer and (history or scrolled or native_wheel or t == "return_live"):
+                explicit = t == "return_live" or scrolled or not notices
+                if not await asyncio.to_thread(tmux_mgr.resume_history, name, explicit):
+                    history = True
+                    await report_input("shared_history")
+                    return
+                history = scrolled = native_wheel = False
+            await report_input("ready")
+            if t == "return_live":
+                return
+            await asyncio.wait_for(_write_pty_input(master_fd, data.encode()), timeout=30)
+        elif t == "resize":
+            scroll_state.reset()
+            _set_winsize(master_fd, max(2, min(300, int(obj.get("rows", 24)))),
+                         max(8, min(500, int(obj.get("cols", 80)))))
+        elif t == "scroll":
+            native = obj.get("codexWheel") is True
+            if await asyncio.to_thread(tmux_mgr.scroll_session, name, int(obj.get("lines", 0)),
+                                       scroll_state, obj.get("row", 2), codex_only=native) and not native:
+                scrolled = True
+
+    async def pump_input():
+        nonlocal pending_input_bytes
+        try:
+            while True:
+                obj, size = await input_queue.get()
+                try:
+                    await handle_input(obj)
+                finally:
+                    pending_input_bytes -= size
+        except Exception:
+            try:
+                await websocket.close(code=1011)
+            except Exception:
+                pass
+
+    receiver = asyncio.create_task(pump_input()) if flow else None
     try:
+        if notices and terminal_restart.is_mutating(sid):
+            await report_input("locked")
+        elif history:
+            await report_input("history")
         while True:
             msg = await websocket.receive_text()
             obj = json.loads(msg)
             t = obj.get("type")
-            if t in {"input", "scroll"} and terminal_restart.is_mutating(sid):
+            if t == "ack":
+                if flow:
+                    flow.acknowledge(obj.get("bytes"))
                 continue
-            if t == "input":
-                scroll_state.reset()
-                # If the user scrolled into copy-mode, typing should snap back to
-                # the live prompt instead of being eaten as copy-mode navigation.
-                if scrolled:
-                    await asyncio.to_thread(tmux_mgr.exit_copy_mode, name)
-                    scrolled = False
-                await asyncio.wait_for(_write_pty_input(master_fd, obj.get("data", "").encode()), timeout=30)
-            elif t == "resize":
-                scroll_state.reset()
-                _set_winsize(master_fd, max(2, min(300, int(obj.get("rows", 24)))),
-                             max(8, min(500, int(obj.get("cols", 80)))))
-            elif t == "scroll":
-                if await asyncio.to_thread(tmux_mgr.scroll_session, name, int(obj.get("lines", 0)), scroll_state, obj.get("row", 2)):
-                    scrolled = True
+            if t not in {"input", "resize", "scroll"} and not (notices and t in {"return_live", "input_status"}):
+                continue
+            if not flow:
+                await handle_input(obj)
+                continue
+            if t in {"input", "scroll"} and terminal_restart.is_mutating(sid):
+                await report_input("locked")
+                continue
+            # ACKs must bypass a blocked PTY writer. Overload closes explicitly
+            # instead of dropping input silently or creating an unbounded queue.
+            size = len(msg.encode("utf-8"))
+            if input_queue.full() or pending_input_bytes + size > 8 * 1024 * 1024:
+                await websocket.close(code=1013)
+                break
+            pending_input_bytes += size
+            input_queue.put_nowait((obj, size))
     except WebSocketDisconnect:
         pass
     except Exception:
@@ -1522,11 +1676,15 @@ async def ws_term(websocket: WebSocket, sid: str):
     finally:
         presence_store.drop_ws(conn_id)
         loop.remove_reader(master_fd)
+        if receiver:
+            receiver.cancel()
+            await asyncio.gather(receiver, return_exceptions=True)
         sender.cancel()
         try:
             await sender
         except asyncio.CancelledError:
             pass
+        await wide_cells.close()
         try:
             os.close(master_fd)
         except OSError:

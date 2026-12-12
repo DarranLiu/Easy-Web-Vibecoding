@@ -547,18 +547,6 @@ def clone_session(sid: str, tab: dict, body: dict, resolve) -> dict:
     if target_harness:
         opts["alt_scroll"] = int(bool(target_harness.get("altScroll")))
 
-    try:
-        tmux_mgr.start_session(new_sid, cwd, launch_cmd, opts)
-    except RuntimeError as exc:
-        raise CloneError(f"启动克隆终端失败: {exc}", 500) from exc
-
-    if needs_pty_send and auto_sync:
-        threading.Thread(
-            target=_deliver_custom_prompt_when_ready,
-            args=(new_sid, sync_prompt),
-            daemon=True,
-        ).start()
-
     src_name = (tab.get("name") or tab.get("title") or Path(cwd).name or new_sid).strip()
     base_name = re.sub(r"\s*·\s*克隆.*$", "", src_name)[:36] or src_name[:36]
     target_label = _agent_label(target_type, {"type": target_type, "harnessSnapshot": target_harness} if target_harness else None)
@@ -585,7 +573,18 @@ def clone_session(sid: str, tab: dict, body: dict, resolve) -> dict:
         new_tab["hasResumeTemplate"] = bool(target_harness.get("resumeTemplate"))
         new_tab["quickCommands"] = target_harness.get("quickCommands") or []
 
-    store.add_tab(new_tab)
+    try:
+        tmux_mgr.launch_tab(new_tab, launch_cmd, opts)
+    except store.StoreUnavailable:
+        raise
+    except RuntimeError as exc:
+        raise CloneError(f"启动克隆终端失败: {exc}", 500) from exc
+    if needs_pty_send and auto_sync:
+        threading.Thread(
+            target=_deliver_custom_prompt_when_ready,
+            args=(new_sid, sync_prompt),
+            daemon=True,
+        ).start()
     return {
         **new_tab,
         "alive": True,

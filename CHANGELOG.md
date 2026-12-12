@@ -4,6 +4,16 @@ This project follows [Semantic Versioning](https://semver.org/) for tagged relea
 
 ## [Unreleased]
 
+### Web build v139
+
+- Switch screens while layout writes finish. Reuse sidebar rows and terminal connections, use temporary tabs for cramped splits, and expand a mobile pane without changing desktop layout.
+- Protect IME input during background identity checks, redraw a specific wide-character wrap and keep keyboard focus on the intended pane or dialog.
+- Bound terminal output in flight, coordinate background monitoring across workers, and distinguish shared scrollback from a terminal under maintenance.
+- Reject conflicting uploads without replacing files. Publish complete files off the event loop, serialize window metadata edits and preserve unreadable state for recovery.
+- Verify the original shell and conversation on restart, wait for the native process to start, and improve Antigravity conversation detection.
+
+See the [upgrade notes and limitations](docs/releases/v139.md).
+
 ## [0.4.0] - 2026-11-21
 
 ### Added
@@ -137,8 +147,8 @@ See the [English / Chinese release notes](docs/releases/v0.1.2.md) for the repor
 - Responsive desktop/mobile UI, bundled terminal fonts, themes, and PWA metadata.
 - Token authentication with privacy-hardened cookies, state files, previews, and logging defaults.
 
-[Unreleased]: https://github.com/DarranLiu/Easy-Web-Vibecoding/compare/v0.4.0...HEAD
-[0.4.0]: https://github.com/DarranLiu/Easy-Web-Vibecoding/compare/v0.3.0...v0.4.0
+[Unreleased]: https://github.com/DarranLiu/Easy-Web-Vibecoding/compare/adf84f247c29bccc9b177b09338ad0c6157b1e43...HEAD
+[0.4.0]: https://github.com/DarranLiu/Easy-Web-Vibecoding/compare/v0.3.0...adf84f247c29bccc9b177b09338ad0c6157b1e43
 [0.3.0]: https://github.com/DarranLiu/Easy-Web-Vibecoding/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/DarranLiu/Easy-Web-Vibecoding/compare/v0.1.3...v0.2.0
 [0.1.3]: https://github.com/DarranLiu/Easy-Web-Vibecoding/compare/v0.1.2...v0.1.3

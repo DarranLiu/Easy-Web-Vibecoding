@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -209,7 +210,8 @@ class ContinuityTests(unittest.TestCase):
         bundle = self.root / "distribution"
         (bundle / "bin").mkdir(parents=True)
         binary = bundle / "bin" / "codex"
-        shutil.copy2(shutil.which("sleep"), binary)
+        # A renamed multi-call sleep may try to dispatch a nonexistent "codex" applet.
+        shutil.copy2(sys.executable, binary)
         (bundle / "codex-package.json").write_text('{}')
         (bundle / "codex-resources").mkdir()
         (bundle / "codex-resources" / "test.txt").write_text("resource")
@@ -217,7 +219,8 @@ class ContinuityTests(unittest.TestCase):
         for item in bundle.rglob("*"):
             if not item.is_symlink():
                 item.chmod(0o755 if item.is_dir() or item == binary else 0o644)
-        proc = subprocess.Popen([str(binary), "30"])
+        proc = subprocess.Popen([str(binary), "-S", "-c", "import time; time.sleep(30)"],
+                                env={**os.environ, "PYTHONHOME": sys.base_prefix})
         try:
             record = {**sessions.process(proc.pid), "agent": "codex", "boot": "new-boot"}
             value = artifacts.capture(record)

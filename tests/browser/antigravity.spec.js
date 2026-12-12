@@ -23,7 +23,10 @@ for (const theme of ['dark', 'light']) for (const width of [320, 390, 1440]) {
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await expect(page.locator('.pane[data-agent="antigravity"]')).toHaveCount(1);
     if (width > 820) {
-      await expect(page.locator('.pane[data-agent="antigravity"] .pane-agent')).toBeVisible();
+      const header = page.locator('.pane[data-agent="antigravity"] .pane-bar');
+      await expect(header.locator('.pane-name')).toBeVisible();
+      await expect(header.locator('.pane-name')).toHaveText('Antigravity');
+      await expect(header.locator('.pane-agent.same-title')).toBeHidden();
       await expect(page.locator('.pane[data-agent="antigravity"] .pane-agent')).toHaveText('Antigravity');
       await expect(page.locator('.ws-session[data-session="agy01"][data-agent="antigravity"] .ws-agent-tag')).toBeVisible();
     } else {

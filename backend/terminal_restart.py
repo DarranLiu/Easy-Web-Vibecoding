@@ -352,7 +352,9 @@ def is_mutating(sid):
             return True
         fd = os.open(config.AGENT_RUNTIME_DIR / (sid + ".operation.lock"), os.O_RDONLY | os.O_NOFOLLOW)
         import fcntl
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # Probes are readers. They must detect an exclusive operation, not
+        # briefly cause a second browser's keystroke to look like maintenance.
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
         return False
     except FileNotFoundError:
         return False
@@ -549,10 +551,13 @@ def _restart_locked(sid, tab, body):
         if not _wait(lambda: all(not sessions.same_process(item) for item in tracked_children), 8):
             raise RestartError("旧程序的后台仍未退出；为避免会话占用，没有启动新程序")
         _ensure_identity(sid, record)
+        def same_pane(current):
+            return all(current[key] == pane[key] for key in ("id", "pid", "tty"))
+
         def shell_available():
             try:
                 current = _pane(sid)
-                return current["id"] == pane["id"] and current["pid"] == pane["pid"] and not _foreground(current)
+                return same_pane(current) and not _foreground(current)
             except RestartError:
                 return False
 
@@ -571,6 +576,8 @@ def _restart_locked(sid, tab, body):
                               "CC_WEB_AGENT_RUNTIME_DIR=" + str(config.AGENT_RUNTIME_DIR.absolute()),
                               "CC_WEB_RESTART_PLAN=" + str(plan_path),
                               str(Path(launch_env["CC_WEB_AGENT_BIN"]) / agent)])
+        if not shell_available():
+            raise RestartError("终端前台已改变，没有发送恢复命令")
         _send(pane, "C-u")
         _send(pane, "-l", "--", command)
         _send(pane, "Enter")
@@ -579,8 +586,16 @@ def _restart_locked(sid, tab, body):
             latest = sessions.load(sid)
             if latest.get("run") == record["run"] or not sessions.same_process(latest):
                 return False
-            foreground = _foreground(_pane(sid))
-            if not foreground or foreground["pid"] != latest.get("pid"):
+            current = _pane(sid)
+            if not same_pane(current) or latest.get("agent") != agent:
+                raise RestartError("终端或前台程序已改变，未确认恢复结果")
+            # prepare_launch records the PID before exec. While the same
+            # launcher is still preparing hooks, only wait; never send again.
+            if latest.get("managed") and not sessions.native_agent(sessions.process(latest["pid"])):
+                return False
+            foreground = _foreground(current)
+            if (not foreground or foreground["comm"] != agent or foreground["pid"] != latest["pid"]
+                    or foreground["start"] != latest.get("start")):
                 return False
             if agent == "codex":
                 latest = sessions.refresh_codex(sid, latest)
@@ -643,7 +658,7 @@ def snapshot_existing():
         sid = tab["id"]
         counts["live"] += 1
         try:
-            with sessions.lock(sid, "operation", blocking=False):
+            with sessions.observe_operation(sid):
                 terminal_continuity.discard_exited(sid)
                 pane = _existing_pane(sid)
                 foreground = _foreground(pane) if pane else None

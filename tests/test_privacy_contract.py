@@ -61,7 +61,7 @@ class PrivacyContractTests(unittest.TestCase):
             upload = UploadFile(io.BytesIO(b"not-a-real-png"), filename="clipboard.png")
             previous = os.umask(0o022)
             try:
-                result = asyncio.run(main.term_image(cwd=tmp, file=upload, _=True))
+                result = main.term_image(cwd=tmp, file=upload, _=True)
             finally:
                 os.umask(previous)
             image = Path(result["path"])

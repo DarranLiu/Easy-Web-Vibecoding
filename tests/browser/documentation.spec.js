@@ -59,7 +59,7 @@ async function translatePreview(page) {
       '搜索终端或目录': 'Search terminals or directories', '搜索当前目录': 'Search this directory',
       '输入服务器文件或文件夹路径': 'Enter a server file or directory path', '筛选当前目录': 'Filter this directory',
       '会话 UUID': 'session UUID',
-      '运行权限': 'Permissions', '参考文件': 'References', '路径预览': 'Path preview',
+      '运行权限': 'Permissions', '参考文件': 'References', '路径预览': 'Path preview', '浏览文件': 'Browse files',
       '按 ID 打开': 'Open by ID', '会话 ID': 'Session ID', '检查器': 'Inspector',
       '最近活跃': 'Recent activity', '名称 A–Z': 'Name A-Z', '手动排序': 'Manual order',
       '选择分屏终端': 'Choose split terminals', '当前屏幕已打开': 'Open on this screen',
@@ -92,13 +92,13 @@ async function translatePreview(page) {
       '应用并恢复': 'Apply & restore', '重新读取': 'Reload',
       '窗口 / 会话 ID': 'Window / session ID', '窗口 / Session ID': 'Window / session ID',
       '打开到': 'Open in', '加入分屏': 'Add to split', '运行中 · 直接打开': 'Running · Attach',
-      '后重置': ' until reset', '资源': 'Resources', '关闭': 'Close',
+      '后重置': window.innerWidth < 600 ? ' left' : ' until reset', '资源': 'Resources', '关闭': 'Close',
       '当前窗口与安装版本不同': 'Window and installed versions differ',
       '当前窗口仍在运行旧版': 'This window is still running an older version',
       '已是官方最新版': 'Up to date', '正在检测官方版本': 'Checking official releases',
       '检测最新版本': 'Check latest', '版本与更新': 'Versions & updates',
       '重启并恢复': 'Restart & restore', '更新并恢复': 'Update & restore',
-      '当前窗口': 'Running window', '共享安装': 'Shared installation', '官方最新': 'Official latest',
+      '当前窗口': 'Current window', '共享安装': 'Shared installation', '官方最新': 'Latest release',
       '仅更新': 'Update only', '有新版本': 'Update available', '未运行': 'Not running',
       '目标窗口：': 'Target: ', '检测时间': 'Checked at', '重置': 'reset',
       '最近会话': 'Recent sessions', '快捷命令': 'Quick commands',
@@ -117,7 +117,8 @@ async function translatePreview(page) {
       '未暂存': 'Unstaged', '已暂存': 'Staged', '暂存': 'Staged', '分支': 'Branch',
     };
     const entries = Object.entries(dictionary).sort((a, b) => b[0].length - a[0].length);
-    const replace = text => entries.reduce((value, [from, to]) => value.split(from).join(to), text);
+    const replace = text => entries.reduce((value, [from, to]) => value.split(from).join(to), text)
+      .replace(/\b1 windows\b/g, '1 window');
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     const nodes = [];
     while (walker.nextNode()) nodes.push(walker.currentNode);
@@ -180,11 +181,17 @@ for (const locale of ['en', 'zh-CN']) {
         await translatePreview(page);
         await page.waitForTimeout(100);
         await translatePreview(page);
+        await expect(page.locator('body')).not.toContainText(/\b1 windows\b/);
         const untranslated = (await page.locator('body').innerText()).split('\n').filter(line => /[\u3400-\u9fff]/.test(line));
         untranslated.push(...await page.locator('[placeholder]:visible').evaluateAll(elements => elements.map(element => element.placeholder).filter(value => /[\u3400-\u9fff]/.test(value))));
         if (untranslated.length) untranslatedScreens.push({ name, untranslated });
       }
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize().width);
+      if (name === 'mobile-commands.png') {
+        const reset = page.locator('#codex-quota-m .quota-battery-reset');
+        await expect(reset).toBeVisible();
+        expect(await reset.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+      }
       const destination = process.env.DOCS_SCREENSHOTS === '1'
         ? path.resolve(__dirname, '../../docs/images', locale === 'en' ? 'en' : '', name)
         : info.outputPath(name);

@@ -266,6 +266,7 @@ for (const theme of ['dark', 'light']) for (const width of [320, 390, 1440]) tes
   const key = width < 821 ? '/api/layouts/mobile_order' : desktop;
   const fixture = await workspace(page, theme, options({ layouts: { [key]: value } }));
   await remember(page);
+  if (width < 821) await page.locator('#ws-screen-more').click();
   await page.locator('#ws-screen-order').click();
   await expect(page.locator('#ws-order-list > li')).toHaveCount(16);
   await page.locator('[data-screen-order="second"] [data-step="-1"]').click();

@@ -4,7 +4,7 @@
   if (document.documentElement.dataset.ui !== "bridge") return;
   let context = { screens: [], panes: [] }, receipts = new Map(), fetching = false;
   let lastRefresh = 0, generation = 0, dwell = null, reading = "", receivedBaseline = false;
-  const pending = new Set(), history = new Set(), retryAfter = new Map(), eligible = new Set();
+  const pending = new Set(), history = new WeakSet(), retryAfter = new Map(), eligible = new Set();
   const label = "回复完成，尚未查看";
   const byId = id => document.getElementById(id);
   const isUnread = sid => receipts.has(sid) && !pending.has(receipts.get(sid).id);
@@ -47,6 +47,7 @@
       pane.el.classList.toggle("ws-unread-pane", unread);
       pane.el.classList.toggle("ws-unread-paused", document.hidden);
     }
+    renderCompactPanes();
     for (const row of document.querySelectorAll(".ws-session[data-session]")) marker(row.querySelector(".ws-session-open"), isUnread(row.dataset.session) ? 1 : 0);
     const all = byId("ws-events-mark-all");
     if (all && !all.dataset.busy) all.disabled = !context.activityUnread && !receipts.size;
@@ -55,6 +56,7 @@
 
   function enter(pane = context.active) {
     if (!pane || pane !== context.active || document.hidden || !document.hasFocus() || topModal() || !pane.el.getClientRects().length) return;
+    checkBottom(pane);
     const receipt = receipts.get(pane.tab?.id || pane.savedId);
     // Explicit navigation acknowledges this reply, even in native history/alternate screens.
     if (receipt && Date.now() >= (retryAfter.get(receipt.id) || 0)) acknowledge([receipt]).catch(() => showToast("已读状态未保存，请稍后重试"));
@@ -64,7 +66,8 @@
     const pane = context.active;
     const receipt = receipts.get(pane?.tab?.id);
     if (!receipt || !eligible.has(receipt.id)) return null;
-    if (document.hidden || !document.hasFocus() || topModal() || !pane?.tab || pane.ws?.readyState !== 1 || pane.dead || history.has(pane.tab.id)) return null;
+    if (document.hidden || !document.hasFocus() || topModal() || !pane?.tab || pane.ws?.readyState !== 1 || pane.dead || history.has(pane.term)) return null;
+    if ((pane.inputState && pane.inputState !== "ready") || restartRequests.has(pane.tab.id)) return null;
     if (!pane.el.getClientRects().length || pane.term?.hasSelection()) return null;
     const buffer = pane.term?.buffer.active;
     // Alternate-screen applications own their scroll position. Never guess it.
@@ -121,9 +124,16 @@
     finally { fetching = false; }
   }
 
-  for (const type of ["wheel", "touchmove"]) document.addEventListener(type, event => {
+  function checkBottom(pane) {
+    const buffer = pane.term?.buffer.active;
+    if (buffer?.type === "normal" && buffer.viewportY === buffer.baseY && history.delete(pane.term)) scheduleRead();
+  }
+  for (const type of ["wheel", "touchmove", "touchend"]) document.addEventListener(type, event => {
+    if (event.ctrlKey || event.metaKey || event.touches?.length > 1) return;
     const pane = context.panes.find(p => p.host?.contains(event.target));
-    if (pane?.tab) { history.add(pane.tab.id); scheduleRead(); }
+    if (!pane?.term) return;
+    if (event.type === "touchend" || event.deltaY > 0) requestAnimationFrame(() => checkBottom(pane));
+    else { history.add(pane.term); scheduleRead(); }
   }, { capture: true, passive: true });
   for (const type of ["click", "keyup"]) document.addEventListener(type, event => {
     const pane = context.panes.find(pane => pane.host?.contains(event.target) ||
@@ -143,6 +153,6 @@
       if (receipt) eligible.add(receipt.id);
     }
     context = value; paint();
-  }, refresh, paint, enter,
+  }, refresh, paint, enter, checkBottom,
     markAll: () => acknowledge([...receipts.values()]) };
 })();

@@ -190,7 +190,7 @@ for (const width of [390, 1440]) {
     await expect(row('demo03')).toHaveAttribute('data-open-state', 'other');
     await expect(row('demo03')).toContainText('Screen 2');
     await expect(row('extra')).toHaveAttribute('data-open-state', 'closed');
-    await row('demo02').locator('input').uncheck();
+    if (width > 820) await row('demo02').locator('input').uncheck();
     await expect(row('demo02')).toContainText('当前屏幕已打开');
     await row('demo03').locator('input').check();
     await expect(row('demo03')).toContainText('其他屏幕已打开');
@@ -225,9 +225,9 @@ for (const width of [390, 1440]) for (const entry of ['picker', 'sidebar', 'dire
     if (entry === 'picker') {
       if (width < 820) {
         await page.evaluate(() => ccWorkspace.openSplitPicker());
-        await page.locator('#ws-split-list input:checked').uncheck();
         await page.locator('#ws-split-list input[data-session="demo03"]').check();
-        await page.locator('#ws-split-apply').click();
+        await expect(page.locator('#ws-split-apply')).toHaveText('前往该屏幕');
+        await page.locator('#ws-split-backup [aria-label="移入当前屏幕"]').click();
         await expect(page.locator('#ws-split-modal')).toBeHidden();
       } else await chooseSplits(page, ['demo01', 'demo02', 'demo04', 'demo03']);
     } else if (entry === 'sidebar') {
@@ -539,8 +539,8 @@ for (const width of [320, 1440]) {
     const value = demoScreens();
     value.screens = Array.from({ length: 15 }, (_, i) => ({ ...value.screens[1], id: 'screen' + (i + 1), name: 'Screen ' + (i + 1) + ' long label' }));
     const fixture = await workspace(page, 'dark', { profile: 'demo', layouts: { '/api/layouts/desktop_user_demo': value } });
-    expect(await page.locator('#ws-screen-strip').evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true);
-    await page.locator('#ws-screen-add').scrollIntoViewIfNeeded();
+    expect(await page.locator('#ws-screen-tabs').evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true);
+    await expect(page.locator('#ws-screen-add')).toBeInViewport({ ratio: 1 });
     await page.locator('#ws-screen-add').click();
     await expect(page.locator('#ws-screen-tabs [role="tab"]')).toHaveCount(16);
     await expect(page.locator('#ws-screen-add')).toBeDisabled();
@@ -851,6 +851,7 @@ for (const width of [390, 700, 1024, 1440]) {
       expect(await page.evaluate(() => panes.length)).toBe(1);
       expect(layouts['/api/layouts/desktop_user_demo'].revision).toBe(3);
       await expect.poll(() => layouts['/api/layouts/mobile_user_demo']?.screens.length).toBe(2);
+      await page.locator('#ws-screen-more').click();
     } else {
       await page.locator('#ws-screen-tabs [data-screen="screen1"]').click();
       expect(await page.evaluate(() => panes.length)).toBe(3);
@@ -1070,12 +1071,17 @@ test('recovery shows occupied conversations but requires a new unoccupied select
   await expect(page.locator('#recovery-modal')).toBeHidden();
 });
 
+async function expectedCreatedId(fixture) {
+  await expect.poll(() => fixture.created.length).toBe(1);
+  return fixture.created[0];
+}
+
 test('missing history can open a separate shell without deleting or rebinding the original window', async ({ page }) => {
   const fixture = await legacyRecovery(page, 'dark', { choices: [] });
   await expect(page.locator('#recovery-state')).toContainText('未找到');
   await page.locator('#recovery-shell').click();
   await page.locator('.ui-dialog .ui-btn.primary').click();
-  await page.waitForFunction(() => active?.tab?.type === 'shell' && active.tab.id === 'new001');
+  await page.waitForFunction(id => active?.tab?.type === 'shell' && active.tab.id === id, await expectedCreatedId(fixture));
   expect(fixture.tabs.find(tab => tab.id === 'legacy').alive).toBe(false);
   expect(fixture.mutations).toEqual([{ path: '/api/sessions', body: { cwd: '/workspace/old', type: 'shell', mode: 'new' } }]);
   expect(fixture.errors).toEqual([]);
@@ -1485,7 +1491,7 @@ for (const type of ['codex', 'claude', 'opencode', 'shell']) {
     await expect(page.locator('#dir-current')).toHaveText('/workspace/demo/src');
     await page.locator(`.mode-btn[data-type="${type}"][data-mode="new"]`).click();
     await expect(page.locator('#ws-split-modal')).toBeVisible();
-    await expect(page.locator('#ws-split-list input[data-session="new001"]')).toBeChecked();
+    await expect(page.locator('#ws-split-list input[data-session="' + await expectedCreatedId(fixture) + '"]')).toBeChecked();
     await expect(page.locator('#ws-split-state')).toHaveText('3 / 4');
     await expect(page.locator('#dir-modal')).toBeHidden();
     await expect(page.locator('#ws-split-modal')).not.toHaveClass(/is-opening/);
@@ -1522,7 +1528,7 @@ for (const cancel of ['close', 'escape', 'backdrop']) {
     await page.locator('#ws-split-close button').click();
     await page.locator('#header-new').click();
     await page.locator('.mode-btn[data-type="shell"]').click();
-    await expect.poll(() => page.evaluate(() => active.tab.id)).toBe('new001');
+    await expect.poll(() => page.evaluate(() => active.tab.id)).toBe(await expectedCreatedId(fixture));
     await expect(page.locator('.pane')).toHaveCount(1);
     expect(fixture.errors).toEqual([]);
   });
@@ -1553,7 +1559,7 @@ test('slow split creation prevents duplicate starts and dismissing an in-flight 
   await page.locator('#dir-close').click();
   await page.keyboard.press('Escape');
   await page.evaluate(() => document.getElementById('mode-codex').onclick());
-  await expect(page.locator('#ws-split-list input[data-session="new001"]')).toBeChecked();
+  await expect(page.locator('#ws-split-list input[data-session="' + await expectedCreatedId(fixture) + '"]')).toBeChecked();
   expect(fixture.requests.filter(r => r.path === '/api/sessions' && r.method === 'POST')).toHaveLength(1);
   expect(await page.evaluate(() => active.tab.id)).toBe('demo01');
   expect(fixture.errors).toEqual([]);
@@ -1567,8 +1573,17 @@ for (const width of [390, 1440]) {
     await page.locator('#header-split:visible, #btn-split:visible').first().click();
     await page.locator('#ws-split-create').click();
     await page.locator('.mode-btn[data-type="shell"]').click();
-    await expect(page.locator('#ws-split-list input[data-session="new001"]')).not.toBeChecked();
-    await expect(page.locator('#toast')).toContainText('分屏已满');
+    const created = page.locator('#ws-split-list input[data-session="' + await expectedCreatedId(fixture) + '"]');
+    if (width === 390) {
+      await expect(created).toBeChecked();
+      await expect(created).toHaveAttribute('type', 'radio');
+      await expect(page.locator('#ws-split-list input:checked')).toHaveCount(1);
+      await expect(page.locator('#ws-split-apply')).toHaveText('切换终端');
+      await expect(page.locator('#ws-split-directions')).toBeHidden();
+    } else {
+      await expect(created).not.toBeChecked();
+      await expect(page.locator('#toast')).toContainText('分屏已满');
+    }
     expect(await page.evaluate(() => panes.map(p => p.tab.id))).toEqual(ids);
     await expect(page.locator('#ws-split-state')).toHaveText(`${ids.length} / ${ids.length}`);
     expect(fixture.errors).toEqual([]);
@@ -1639,10 +1654,11 @@ test('device change during split creation never inserts a session into another l
   await page.locator('#ws-split-create').click();
   await page.locator('#mode-codex').click();
   await page.setViewportSize({ width: 390, height: 844 });
-  await expect.poll(() => page.evaluate(() => state.tabs.some(tab => tab.id === 'new001'))).toBe(true);
+  const created = await expectedCreatedId(fixture);
+  await expect.poll(() => page.evaluate(id => state.tabs.some(tab => tab.id === id), created)).toBe(true);
   await expect(page.locator('#dir-modal')).toBeHidden();
   await expect(page.locator('#ws-split-modal')).toBeHidden();
-  expect(await page.evaluate(() => panes.map(p => p.tab.id))).not.toContain('new001');
+  expect(await page.evaluate(() => panes.map(p => p.tab.id))).not.toContain(created);
   expect(fixture.requests.filter(r => r.path === '/api/sessions' && r.method === 'POST')).toHaveLength(1);
   expect(fixture.errors).toEqual([]);
 });
@@ -1857,7 +1873,7 @@ test('Codex wheel in the new workspace stays pane-bound and does not type arrows
   await page.mouse.wheel(0, -140);
   await expect.poll(() => page.evaluate(() => sent.filter(msg => msg.type === 'scroll').length)).toBeGreaterThan(0);
   expect(await page.evaluate(() => sent.filter(msg => msg.type === 'input'))).toEqual([]);
-  expect(await page.evaluate(() => sent.filter(msg => msg.type === 'scroll').every(msg => msg.socket.endsWith('/demo02') && msg.lines < 0))).toBe(true);
+  expect(await page.evaluate(() => sent.filter(msg => msg.type === 'scroll').every(msg => new URL(msg.socket).pathname === '/ws/term/demo02' && msg.lines < 0))).toBe(true);
   expect(fixture.errors).toEqual([]);
 });
 
@@ -2185,6 +2201,7 @@ test('pane selection scrolls only the sidebar to an offscreen session and repeat
   const extraSpaces = Array.from({ length: 24 }, (_, i) => ({ id: 'group_' + i, name: 'Pinned project ' + i, cwd: '/workspace/project' + i, members: [], pinned: true, revision: 1 }));
   const fixture = await workspace(page, 'dark', { extraSpaces, initial: { panes: ['demo01', 'demo03'], active: 'demo01' } });
   await expect.poll(() => page.evaluate(() => ccWorkspace.current?.id)).toBe('ws_demo');
+  await expect(page.locator('#ws-workspace-list')).toHaveAttribute('aria-busy', 'false');
   const context = await page.evaluate(() => ccWorkspace.current.id);
   const terminal = await page.locator('#panes').boundingBox();
   await page.locator('.pane').nth(1).locator('.pane-name').click();
@@ -2224,6 +2241,7 @@ test('pane following preserves an unsaved file and polling leaves sidebar search
 test('following an unassigned terminal opens only its own group without selecting a different workspace', async ({ page }) => {
   const fixture = await workspace(page, 'dark', { extraTabs: [{ id: 'extra', name: 'Unassigned terminal', cwd: '/workspace/extra', type: 'shell', alive: true }],
     initial: { panes: ['demo01', 'extra'], active: 'demo01' } });
+  await page.waitForFunction(() => ccWorkspace.current);
   const context = await page.evaluate(() => ccWorkspace.current.id);
   await page.locator('.pane').nth(1).locator('.pane-name').click();
   await expect(page.locator('[data-workspace="_unassigned"]')).toHaveAttribute('aria-expanded', 'true');
@@ -3382,6 +3400,8 @@ test('overnight terminal wake rebuilds the display stream and rejects stale fram
     sleepSocket.onclose(); sleepSocket.onopen();
     await new Promise(resolve => active.term.write('', resolve));
   });
+  // The new connection acknowledges its own frame on a short batching timer.
+  await page.waitForFunction(() => sent.slice(wakeMessages).some(message => message.type === 'ack'));
   const result = await page.evaluate(() => ({
     samePane: active === wakePane, sameTerm: active.term === wakeTerm, oldClosed: sleepSocket.readyState === 3,
     connections: socketCount - wakeCount, state: active.connectionState,
@@ -3392,7 +3412,8 @@ test('overnight terminal wake rebuilds the display stream and rejects stale fram
   expect(result.connections).toBe(1); expect(result.state).toBe('connected'); expect(result.retryPending).toBe(false);
   expect(result.screen).toContain('Recovered terminal'); expect(result.screen).toContain('Ready for input');
   expect(result.screen).not.toContain('Old screen'); expect(result.screen).not.toContain('LATE OLD FRAME');
-  expect(result.messages.map(message => message.type)).toEqual(['resize']);
+  expect(result.messages.map(message => message.type)).toEqual(['resize', 'ack']);
+  expect(result.messages[1].bytes).toBe(Buffer.byteLength('Recovered terminal\r\nReady for input'));
   expect(fixture.requests.filter(request => request.method === 'POST' && /\/api\/sessions/.test(request.path))).toEqual([]);
   expect(fixture.errors).toEqual([]);
 });

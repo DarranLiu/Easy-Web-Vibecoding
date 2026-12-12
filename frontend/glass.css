@@ -235,13 +235,13 @@ body {
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   #app, #sidebar, #topbar, #titlebar, #term-header { background: var(--raised); }
 }
-@media (min-width: 821px) and (max-width: 1100px) {
+@media (min-width: 821px) and (not ((pointer: coarse) and (max-width: 1023px) and (max-height: 540px))) and (max-width: 1100px) {
   :root { --shell-pad: 10px; --sb-w: 224px; }
   #term-header { padding: 6px 8px; gap: 4px; }
   #term-title { max-width: 120px; }
   .panes { gap: 8px; padding: 8px; }
 }
-@media (max-width: 820px) {
+@media (max-width: 820px), (pointer: coarse) and (max-width: 1023px) and (max-height: 540px) {
   :root { --shell-pad: 0px; }
   #app { border: 0; border-radius: 0; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
   #titlebar { display: none; }
@@ -420,7 +420,7 @@ body.aux-hidden #workspace-footer { height: 36px; min-height: 36px; }
 @media (min-width: 768px) and (max-width: 1023px) { :root { --shell-pad: 24px; } }
 @media (min-width: 640px) and (max-width: 767px) { :root { --shell-pad: 16px; } }
 @media (max-width: 639px) { :root { --shell-pad: 8px; } }
-@media (max-width: 820px) {
+@media (max-width: 820px), (pointer: coarse) and (max-width: 1023px) and (max-height: 540px) {
   #workspace-header { display: none; }
   #topbar { height: 56px; min-height: 56px; border-bottom: 1px solid var(--separator); }
   #app { border: 1px solid var(--separator); border-radius: 16px; box-shadow: var(--shell-shadow); background: var(--shell-bg); }
@@ -508,7 +508,7 @@ body.aux-hidden #workspace-footer { height: 36px; min-height: 36px; }
 .recent-trigger [data-icon] { display: flex; flex: none; color: var(--text-3); }
 .recent-trigger .ui-icon { width: 14px; height: 14px; }
 .recent-trigger[aria-expanded="true"] { background: var(--hover); }
-@media (max-width: 820px) {
+@media (max-width: 820px), (pointer: coarse) and (max-width: 1023px) and (max-height: 540px) {
   html[data-ui="legacy"] #topbar:has(#codex-quota-m:not(.hidden)) {
     display: grid;
     grid-template-columns: 32px minmax(0, 1fr) repeat(4, 32px);
@@ -543,7 +543,7 @@ body.aux-hidden #workspace-footer { height: 36px; min-height: 36px; }
 .recent-check { display: flex; align-items: center; justify-content: center; flex: none; width: 18px; color: var(--accent); }
 .recent-empty { padding: 18px 10px; text-align: center; color: var(--text-2); font-size: 12px; }
 @media (hover: hover) { .recent-row:not(:disabled):hover, .recent-trigger:hover { background: var(--hover); } }
-@media (min-width: 821px) { .recent-sessions { display: none; } }
+@media (min-width: 821px) and (not ((pointer: coarse) and (max-width: 1023px) and (max-height: 540px))) { .recent-sessions { display: none; } }
 @media (prefers-reduced-transparency: reduce) { .recent-sessions { background: var(--term-bg); -webkit-backdrop-filter: none; backdrop-filter: none; } }
 @media (forced-colors: active) {
   .recent-sessions { background: Canvas; color: CanvasText; border-color: CanvasText; box-shadow: none; }
@@ -565,7 +565,7 @@ body.aux-hidden #workspace-footer { height: 36px; min-height: 36px; }
   .aux-primary { gap: 3px; }
 }
 @media (hover: hover) { .quick-command-row:hover { background: var(--hover); } }
-@media (min-width: 821px) {
+@media (min-width: 821px) and (not ((pointer: coarse) and (max-width: 1023px) and (max-height: 540px))) {
   .quick-commands { width: 300px; right: auto; }
 }
 @media (prefers-reduced-transparency: reduce) { .quick-commands { background: var(--term-bg); -webkit-backdrop-filter: none; backdrop-filter: none; } }

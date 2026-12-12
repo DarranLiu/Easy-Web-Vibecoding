@@ -152,7 +152,15 @@ def summary_row(home, identifier):
                     if prow and prow[0]:
                         parent = prow[0]
                 except sqlite3.Error:
-                    pass
+                    try:
+                        prow = db.execute(
+                            "SELECT parent_conversation_id FROM conversation_parents "
+                            "WHERE child_conversation_id = ?", (identifier,),
+                        ).fetchone()
+                        if prow and prow[0]:
+                            parent = prow[0]
+                    except sqlite3.Error:
+                        pass
         if not row:
             return {"exists": False, "parent": parent, "workspaces": [], "title": "", "updated_at": None}
         return {
@@ -264,6 +272,38 @@ def _read_log_tail(path, home):
         return ""
 
 
+def _presence_id(descriptor, target, home, pid):
+    """Accept only a live, exclusively locked presence file owned by this PID."""
+    root = home / "presence"
+    if target.parent != root or target.suffix != ".lock":
+        return None
+    cid = sessions.conversation_id(target.stem)
+    if not cid:
+        return None
+    info = _regular_under(target, root, allow_empty=True)
+    if info is None:
+        return None
+    try:
+        opened = descriptor.stat()
+        if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
+            return None
+        fdinfo = descriptor.parent.parent / "fdinfo" / descriptor.name
+        for line in fdinfo.read_text().splitlines():
+            fields = line.split()
+            if (len(fields) == 9 and fields[0] == "lock:"
+                    and fields[2:6] == ["FLOCK", "ADVISORY", "WRITE", str(pid)]
+                    and fields[7:] == ["0", "EOF"]):
+                device = fields[6].split(":")
+                if (len(device) == 3 and int(device[0], 16) == os.major(info.st_dev)
+                        and int(device[1], 16) == os.minor(info.st_dev)
+                        and int(device[2]) == info.st_ino
+                        and os.readlink(descriptor) == str(target)):
+                    return cid
+    except (OSError, ValueError):
+        pass
+    return None
+
+
 def discover(record):
     """Identify the active root conversation owned by this exact agy process tree."""
     if not sessions.same_process(record):
@@ -271,6 +311,7 @@ def discover(record):
     home = Path(record["home"])
     log_files = []
     open_ids = set()
+    presence_ids = set()
     saw_runtime_fd = False
     for pid in sessions.descendants(record["pid"]):
         info = sessions.process(pid)
@@ -278,11 +319,16 @@ def discover(record):
             continue
         for descriptor in Path(f"/proc/{pid}/fd").glob("*"):
             try:
-                target = Path(os.readlink(descriptor).removesuffix(" (deleted)"))
+                raw_target = os.readlink(descriptor)
+                target = Path(raw_target.removesuffix(" (deleted)"))
             except OSError:
                 continue
             if sessions._under(target, home):
                 saw_runtime_fd = True
+            if not raw_target.endswith(" (deleted)"):
+                cid = _presence_id(descriptor, target, home, pid)
+                if cid:
+                    presence_ids.add(cid)
             if sessions._under(target, home / "log") and target.suffix == ".log":
                 if target not in log_files:
                     log_files.append(target)
@@ -299,6 +345,24 @@ def discover(record):
                 cid = sessions.conversation_id(target.stem)
                 if cid:
                     open_ids.add(cid)
+
+    # Current process-held locks outrank historical log entries and launch args.
+    # An unverified current root must not fall back to a different old conversation.
+    roots = []
+    for cid in sorted(presence_ids):
+        summary = summary_row(home, cid)
+        if summary and summary.get("parent"):
+            continue
+        roots.append(cid)
+    if roots:
+        identity = {"session_id": None, "transcript": None, "ambiguous": len(roots) > 1}
+        if len(roots) == 1 and sessions.same_process(record):
+            cid = roots[0]
+            candidate = {**record, "session_id": cid, "transcript": str(transcript_path(home, cid))}
+            summary = summary_row(home, cid)
+            if summary and summary.get("exists") and exists(candidate, check_cwd=True):
+                identity.update(session_id=cid, transcript=candidate["transcript"], cwd=record["cwd"])
+        return identity
 
     ignored = set()
     logged_root_ids = []

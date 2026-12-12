@@ -280,7 +280,7 @@ def copy_identity(sid, tab, resolve):
     if not _allowed(tab.get("cwd"), resolve):
         raise restart.RestartError("此窗口目录不在允许范围内", 403)
     try:
-        with sessions.lock(sid, "operation", blocking=False):
+        with sessions.observe_operation(sid):
             record = sessions.load(sid)
             pending = _pending_claude(sid, record)
             if pending:

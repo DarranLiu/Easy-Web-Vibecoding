@@ -6,6 +6,17 @@ const formatMegabytes = bytes => {
 };
 const updatePhases = new Set(["queued", "downloading", "extracting", "checking", "activating", "restarting"]);
 const versionJobs = new Map();
+let versionPolling = false;
+function trackVersionJob(agent, job) {
+  const previous = versionJobs.get(agent);
+  if (previous?.sid && previous.phase === "restarting") {
+    staleUpdates.delete(previous.sid);
+    if (job?.sid !== previous.sid || job.phase !== "restarting") restartRequests.delete(previous.sid);
+  }
+  if (job) versionJobs.set(agent, job);
+  else versionJobs.delete(agent);
+  if (job?.phase === "restarting" && job.sid) restartRequests.set(job.sid, "restarting");
+}
 let versionView = null, versionTarget = null, versionGeneration = 0, versionLoading = false, versionPollTimer = null;
 
 function versionsOpen() { return layerOpen(document.getElementById("versions-modal")); }
@@ -21,7 +32,7 @@ async function openVersions() {
   versionTarget = tab ? { id: tab.id, name: tabName(tab), pane: active, generation: active.gen } : null;
   versionView = null;
   openLayer(document.getElementById("versions-modal"), true);
-  document.getElementById("versions-check").focus({ preventScroll: true });
+  document.getElementById("versions-modal").querySelector(".modal-box").focus({ preventScroll: true });
   await loadVersions(false);
 }
 
@@ -64,7 +75,8 @@ function renderVersions() {
     if (target && !versionView.resume?.ready && versionView.resume?.reason) messages.push(versionView.resume.reason);
     if (row.running && row.installed && row.running !== row.installed) messages.push("当前窗口与安装版本不同");
     if (row.runningStatus === "outdated") messages.push("当前窗口仍在运行旧版");
-    if (job?.message) {
+    if (job?.unreachable) messages.push("更新状态暂时不可达，正在重新核对");
+    else if (job?.message) {
       messages.push(superseded ? "历史更新未完成；当前安装已更新" : job.message);
       if (superseded && job.mode === "update-restart" && job.sid === versionTarget?.id) messages.push("该次会话恢复未确认");
       if (job.phase === "downloading" && job.total) messages.push(formatMegabytes(job.received) + " / " + formatMegabytes(job.total) + " MB");
@@ -104,7 +116,8 @@ function renderVersions() {
     next?.focus({ preventScroll: true });
   }
   const checked = (versionView.agents || []).map(row => row.checkedAt).filter(Boolean);
-  document.getElementById("versions-status").textContent = versionLoading ? "正在检测官方版本…" :
+  document.getElementById("versions-status").textContent = Array.from(versionJobs.values()).some(job => job.unreachable) ?
+    "更新状态暂时不可达，正在重新核对" : versionLoading ? "正在检测官方版本…" :
     checked.length ? "上次检测时间 " + new Date(Math.max(...checked) * 1000).toLocaleTimeString() : "尚未检测官方版本";
 }
 
@@ -119,8 +132,9 @@ async function loadVersions(check) {
     if (generation !== versionGeneration || !versionsOpen()) return;
     versionView = data;
     for (const row of data.agents || []) {
-      if (updatePhases.has(row.job?.phase)) versionJobs.set(row.agent, row.job);
+      if (updatePhases.has(row.job?.phase) && !versionJobs.has(row.agent)) trackVersionJob(row.agent, row.job);
     }
+    updateRestartControls();
     scheduleVersionPoll();
   } catch (error) {
     if (generation === versionGeneration && versionsOpen()) showToast("版本检测失败 · " + error.message);
@@ -150,7 +164,8 @@ async function submitVersionUpdate(row, restore) {
       requestId, checkId: row.checkId, version: row.latest, confirmed: true, allowMajor: major,
       mode: restore ? "update-restart" : "update", sid: restore ? target.id : null, expected: restore ? preview.expected : null,
     }) });
-    versionJobs.set(row.agent, job);
+    trackVersionJob(row.agent, job);
+    updateRestartControls();
     scheduleVersionPoll();
   } catch (error) {
     showToast("更新请求未确认 · " + error.message);
@@ -166,27 +181,33 @@ async function submitVersionUpdate(row, restore) {
 }
 
 function scheduleVersionPoll() {
-  if (versionPollTimer || !Array.from(versionJobs.values()).some(job => updatePhases.has(job.phase))) return;
-  versionPollTimer = setTimeout(pollVersionJobs, 1500);
+  if (versionPolling || versionPollTimer || !Array.from(versionJobs.values()).some(job => updatePhases.has(job.phase))) return;
+  versionPollTimer = setTimeout(pollVersionJobs, Array.from(versionJobs.values()).every(job => job.unreachable) ? 4000 : 1500);
 }
+window.recheckVersionJobs = () => {
+  clearTimeout(versionPollTimer);
+  versionPollTimer = null;
+  if (!versionPolling) pollVersionJobs();
+};
 async function pollVersionJobs() {
+  if (versionPolling) return;
+  versionPolling = true;
   versionPollTimer = null;
   let completed = false;
   for (const [agent, pending] of Array.from(versionJobs)) {
     if (pending.phase === "confirming") continue;
+    const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 8000);
     try {
-      const job = await api("/api/agents/" + agent + "/update", {}, 0);
+      const job = await api("/api/agents/" + agent + "/update", { signal: controller.signal }, 0);
+      if (versionJobs.get(agent) !== pending) continue;
       if (pending.requestId && job.requestId !== pending.requestId) {
         showToast("未找到此更新请求的状态，请重新检测；未自动重试");
-        if (pending.sid) restartRequests.delete(pending.sid);
-        versionJobs.delete(agent);
+        trackVersionJob(agent, null);
         completed = true;
         continue;
       }
-      versionJobs.set(agent, job);
-      if (job.phase === "restarting" && job.sid) restartRequests.set(job.sid, "restarting");
+      trackVersionJob(agent, job);
       if (!updatePhases.has(job.phase)) {
-        if (job.sid) restartRequests.delete(job.sid);
         if (job.resumed && job.result) {
           const index = state.tabs.findIndex(tab => tab.id === job.sid);
           if (index !== -1) state.tabs[index] = job.result;
@@ -198,9 +219,12 @@ async function pollVersionJobs() {
         completed = true;
       }
     } catch (error) {
-      if (versionsOpen()) document.getElementById("versions-status").textContent = "更新状态暂时不可达，正在重新核对";
-    }
+      if (versionJobs.get(agent) !== pending) continue;
+      pending.unreachable = true;
+      if (pending.phase === "restarting" && pending.sid) staleUpdates.add(pending.sid);
+    } finally { clearTimeout(timer); }
   }
+  versionPolling = false;
   updateRestartControls();
   if (completed && versionsOpen()) await loadVersions(false);
   else if (versionsOpen()) renderVersions();

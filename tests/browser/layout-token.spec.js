@@ -20,6 +20,7 @@ for (const theme of ['dark', 'light']) for (const width of [320, 1440]) test(`To
     tokenBindings: { ['test-token:' + kind]: { enabled: true, device: kind + '_original', revision: 1 } },
   });
   const user = page.locator('#ws-layout-user');
+  if (kind === 'mobile') await page.locator('#ws-screen-more').click();
   await expect(user).toHaveText('Token 布局');
   const bounds = await user.boundingBox();
   expect(bounds.x).toBeGreaterThanOrEqual(0);

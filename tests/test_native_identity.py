@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -10,7 +11,7 @@ from unittest.mock import patch
 from backend import agent_sessions as sessions, agent_updates as updates, config, terminal_restart as restart
 
 
-@unittest.skipUnless(Path("/proc/self/exe").exists() and shutil.which("sleep"), "Linux native process fixture required")
+@unittest.skipUnless(Path("/proc/self/exe").exists(), "Linux native process fixture required")
 class NativeIdentityTests(unittest.TestCase):
     def setUp(self):
         self.stack = ExitStack()
@@ -28,14 +29,17 @@ class NativeIdentityTests(unittest.TestCase):
 
     def binary(self, path):
         path.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(shutil.which("sleep"), path)
+        # Multi-call utilities can exit or rewrite /proc/comm when renamed.
+        shutil.copyfile(sys.executable, path)
         path.chmod(0o700)
         return path
 
     def launch(self, path=None):
         path = path or self.binary(self.versions / "2.1.303")
-        child = subprocess.Popen([str(path), "60"], stdin=subprocess.DEVNULL,
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        child = subprocess.Popen([str(path), "-S", "-c", "import time; time.sleep(60)"],
+                                 env={**os.environ, "PYTHONHOME": sys.base_prefix},
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, start_new_session=True)
         def stop():
             if child.poll() is None:
                 child.terminate()

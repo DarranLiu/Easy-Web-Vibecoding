@@ -11,7 +11,7 @@ import subprocess
 import time
 from datetime import datetime
 
-from backend import terminal_launch
+from backend import agent_sessions, store, terminal_launch
 
 SESSION_PREFIX = "cc_"
 
@@ -30,6 +30,19 @@ def session_name(sid: str) -> str:
 
 def session_exists(name: str) -> bool:
     return _tmux(["has-session", "-t", name]).returncode == 0
+
+
+def launch_tab(tab, launch_cmd, opts):
+    """Serialize creation and discovery for this ID, not for unrelated tabs."""
+    sid = tab["id"]
+    try:
+        with agent_sessions.lock(sid, "operation", blocking=False):
+            if store.get_tab(sid) or session_exists(session_name(sid)):
+                raise RuntimeError("窗口编号已存在，请重新新建")
+            start_session(sid, tab["cwd"], launch_cmd, opts)
+            store.add_tab(tab)
+    except BlockingIOError as exc:
+        raise RuntimeError("窗口编号正在使用，请刷新窗口列表") from exc
 
 
 def start_session(sid: str, cwd: str, launch_cmd: str = "", opts: dict = None, environment_override=None) -> str:
@@ -58,6 +71,10 @@ def start_session(sid: str, cwd: str, launch_cmd: str = "", opts: dict = None, e
     _tmux(["set-option", "-t", name, "@created", created])
     _tmux(["set-option", "-t", name, "status", "off"])
     _tmux(["set-option", "-t", name, "history-limit", "10000"])
+    if opts and opts.get("type") == "codex" and opts.get("web_scrollback") == 0:
+        # Fullscreen Codex checks this at startup. Scope it to this new session;
+        # inline Codex, ordinary terminals and the server defaults stay untouched.
+        _tmux(["set-option", "-t", name, "mouse", "on"])
     for k, v in (opts or {}).items():
         _tmux(["set-option", "-t", name, "@" + k, str(v)])
 
@@ -68,7 +85,9 @@ def start_session(sid: str, cwd: str, launch_cmd: str = "", opts: dict = None, e
 
 def list_sessions() -> list:
     """Live tmux sessions with the cc_ prefix and their metadata."""
-    fmt = "\t".join(["#{session_name}", "#{@cwd}", "#{@mode}", "#{@created}", "#{@type}", "#{session_attached}", "#{@web_scrollback}"])
+    fmt = "\t".join(["#{session_name}", "#{@cwd}", "#{@mode}", "#{@created}", "#{@type}",
+                     "#{session_attached}", "#{@web_scrollback}", "#{alternate_on}",
+                     "#{?#{==:#{pane_current_command},codex},#{mouse_any_flag},0}"])
     try:
         r = _tmux(["list-sessions", "-F", fmt], timeout=5)
     except subprocess.TimeoutExpired as exc:
@@ -93,6 +112,7 @@ def list_sessions() -> list:
             "type": (parts[4] if len(parts) > 4 and parts[4] else "claude"),
             "attached": int(parts[5]) if len(parts) > 5 and parts[5].isdigit() else 0,
             "codexScrollback": len(parts) > 6 and parts[6] == "1",
+            "codexWheel": parts[7:9] == ["1", "1"],
         })
     return out
 
@@ -101,14 +121,49 @@ def kill_session(name: str) -> bool:
     return _tmux(["kill-session", "-t", name]).returncode == 0
 
 
+def redraw_client(name: str, pid: int) -> bool:
+    """Repaint only the disposable tmux client for this WebSocket."""
+    try:
+        clients = _tmux(["list-clients", "-t", "=" + name, "-F", "#{client_pid}\t#{client_tty}"], timeout=2)
+        if not clients.returncode:
+            for line in clients.stdout.splitlines():
+                client, _, tty = line.partition("\t")
+                if client == str(pid) and tty.startswith("/dev/pts/") and tty[len("/dev/pts/"):].isdigit():
+                    return _tmux(["refresh-client", "-t", tty], timeout=2).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return False
+
+
 def exit_copy_mode(name: str) -> bool:
     """Leave tmux copy-mode (scrollback view) so keystrokes reach the app again.
     No-op / harmless if the pane isn't currently in a mode."""
     return _tmux(["send-keys", "-t", name, "-X", "cancel"]).returncode == 0
 
 
+def history_state(name: str):
+    """Copy mode belongs to the tmux pane, not the disposable PTY."""
+    result = _tmux(["display-message", "-p", "-t", name, "#{pane_mode}\t#{session_attached}"])
+    mode, _, count = result.stdout.rstrip("\r\n").partition("\t")
+    if result.returncode or not count.isdigit():
+        return None
+    return mode == "copy-mode", int(count)
+
+
+def resume_history(name: str, explicit=False):
+    state = history_state(name)
+    if state is None:
+        return False
+    copy_mode, clients = state
+    if not copy_mode:
+        return True
+    if clients > 1 and not explicit:
+        return False
+    return exit_copy_mode(name)
+
+
 class ScrollState:
-    """Per-connection remainder for Codex's native three-row wheel steps."""
+    """Per-connection remainder for legacy three-row wheel steps."""
 
     def __init__(self):
         self.reset()
@@ -131,7 +186,7 @@ class ScrollState:
         return steps
 
 
-def _foreground_is_codex(tty: str) -> bool:
+def _foreground_is_codex(tty: str, *, exact=False) -> bool:
     """Detect a native fullscreen TUI child (Codex / Antigravity) behind a wrapper."""
     if not tty.startswith("/dev/pts/") or not tty[len("/dev/pts/"):].isdigit():
         return False
@@ -146,13 +201,14 @@ def _foreground_is_codex(tty: str) -> bool:
             fields = line.split()
             if (len(fields) == 3 and fields[0].isdigit() and int(fields[0]) > 0
                     and fields[0] == fields[1] and fields[2] in {"codex", "agy", "antigravity"}):
-                return True
+                if not exact or fields[2] == "codex":
+                    return True
     except (OSError, subprocess.TimeoutExpired):
         pass
     return False
 
 
-def scroll_session(name: str, lines: int, state: ScrollState = None, row: int = 2) -> bool:
+def scroll_session(name: str, lines: int, state: ScrollState = None, row: int = 2, *, codex_only=False) -> bool:
     """Scroll the history owned by the pane's current foreground program.
 
     Negative lines scroll up into history, positive lines scroll back down.
@@ -170,17 +226,23 @@ def scroll_session(name: str, lines: int, state: ScrollState = None, row: int = 
     count = min(200, max(1, abs(n)))
     metadata = _tmux([
         "display-message", "-p", "-t", name,
-        "#{alternate_on}\t#{pane_mode}\t#{pane_current_command}\t#{pane_height}\t#{pane_tty}\t#{@alt_scroll}",
+        "#{alternate_on}\t#{pane_mode}\t#{pane_current_command}\t#{pane_height}\t#{pane_tty}\t#{@alt_scroll}\t#{mouse_any_flag}",
     ])
     if metadata.returncode != 0:
         return False
     fields = metadata.stdout.strip("\r\n").split("\t")
-    if len(fields) not in (4, 5, 6):
+    if len(fields) not in (4, 5, 6, 7):
         return False
     alternate, mode, command, height = fields[:4]
     tty = fields[4] if len(fields) >= 5 else ""
     alt_scroll = fields[5] if len(fields) >= 6 else ""
-    if alternate == "1" and (command in {"codex", "agy", "antigravity"} or alt_scroll == "1" or _foreground_is_codex(tty)):
+    mouse = len(fields) >= 7 and fields[6] == "1"
+    # A browser snapshot can outlive a foreground process. Never turn a stale
+    # native wheel gesture into keystrokes or copy-mode for the next program.
+    if codex_only and (alternate != "1" or command != "codex" or not mouse or mode):
+        return False
+    native = command in {"codex", "agy", "antigravity"} or alt_scroll == "1"
+    if alternate == "1" and (native or _foreground_is_codex(tty, exact=mouse)):
         if mode and mode != "copy-mode":
             return False
         if mode == "copy-mode" and not exit_copy_mode(name):
@@ -193,15 +255,19 @@ def scroll_session(name: str, lines: int, state: ScrollState = None, row: int = 
             return False
         if state is None:
             state = ScrollState()
-        steps = state.wheel_steps((name, rows), -count if n < 0 else count)
+        precise = mouse and (command == "codex" or not native)
+        if precise:
+            state.reset()
+            steps = count
+        else:
+            steps = state.wheel_steps((name, rows), -count if n < 0 else count)
         if not steps:
             return True
-        # Codex handles SGR wheel reports even when outer mouse tracking is off.
-        # Preserve the browser's pointer row. A midpoint can hit the composer;
-        # row one can hit Codex's sticky prompt header instead of its transcript.
+        # With mouse reporting Codex consumes one report per line. Route it
+        # below the sticky header, clear of even a multiline composer.
         button = 64 if n < 0 else 65
         try:
-            pointer_row = max(1, min(rows, int(row)))
+            pointer_row = min(rows, 2) if precise else max(1, min(rows, int(row)))
         except (TypeError, ValueError):
             pointer_row = min(rows, 2)
         report = f"\x1b[<{button};1;{pointer_row}M"

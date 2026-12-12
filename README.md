@@ -16,7 +16,9 @@
 
 CC Terminal connects your browser to real programs through **tmux + FastAPI + xterm.js**. Close a tab or restart the web backend without stopping the tmux job. It is not a model API proxy.
 
-**New in v0.4.0:** Antigravity, reusable custom CLI launchers, and context handoff between agents. Includes the v0.3.0 workbench and CLI updates/recovery introduced in v0.2.0. [Release notes](docs/releases/v0.4.0.md).
+**Latest on main · web build v139:** Switch panes without waiting for a save, keep typing after an upload, and read long replies on a small screen. [What changed and how to upgrade](docs/releases/v139.md).
+
+Earlier updates: [v0.4.0 agent handoff and custom CLIs](docs/releases/v0.4.0.md), v0.3.0 workbench, and v0.2.0 CLI updates and recovery.
 
 > Screenshots use the actual frontend with isolated synthetic data, not a private deployment. English preview labels are translated for documentation; the shipped interface is primarily Chinese.
 
@@ -46,6 +48,8 @@ Keep SSH connected, open `http://127.0.0.1:18000`, and enter the server's token.
 ## Keep your workspace
 
 Each screen holds up to four resizable panes. Name and reorder screens, move terminals between them, and split sessions from different projects. The sidebar expands into individual sessions and follows the focused pane.
+
+If a split would be too small to read, temporary tabs take its place. Widen the window or close the inspector to restore the split and its proportions. Choose compact or comfortable UI spacing separately from terminal font size.
 
 Saved screens, pane sizes and focus follow the same token and selected profile. Desktop and mobile layouts are separate. Conflicting edits preserve a recovery copy instead of silently overwriting another layout. Wait for **Saved** before closing; sudden power loss can lose the last unsynced change.
 
@@ -92,6 +96,8 @@ Codex, Claude Code and OpenCode use the web updater. Antigravity shows local/run
 
 Upload references, paste screenshots or drop files. The app saves them privately and inserts paths into the captured terminal without pressing Enter. Reference uploads support 10 files per batch, 100 MiB each.
 
+In the file browser, upload several files to one directory. If a name is taken, skip that file or choose another name. Navigating away does not redirect the batch or overwrite an existing file.
+
 Paste a server path to browse directories or preview Markdown, text, JSON, CSV, images, audio, video, PDF and sandboxed HTML. Edit UTF-8 files with conflict detection, or inspect Git changes without committing.
 
 ![Preview a project file inside the workbench](docs/images/en/file-preview.png)
@@ -101,6 +107,8 @@ GPU and storage panels show resource usage. Connection records identify shared-t
 ## Work from your phone
 
 Recent sessions, swipe scrolling and native slash-command shortcuts reduce keyboard use. Esc, Tab, arrows and Enter let you handle model menus and confirmations.
+
+Expand a pane to read more lines without losing the terminal keys. Exit reading mode to bring the workspace controls back. This does not change the desktop layout.
 
 <p align="center"><img src="docs/images/en/mobile-commands.png" width="390" alt="Mobile terminal with native command shortcuts"></p>
 

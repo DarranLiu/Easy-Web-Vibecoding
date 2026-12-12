@@ -14,6 +14,10 @@ import tty
 import uuid
 
 agent = Path(sys.argv[0]).name
+if "--session" in sys.argv and (Path(__file__).parent / "slow-start").exists():
+    # The web launcher registers its PID before exec replaces the Python process.
+    ctypes.CDLL(None).prctl(15, b"python3", 0, 0, 0)
+    time.sleep(.45)
 ctypes.CDLL(None).prctl(15, agent.encode(), 0, 0, 0)
 args = sys.argv[1:]
 FAKE_VERSION = "1.2.3"

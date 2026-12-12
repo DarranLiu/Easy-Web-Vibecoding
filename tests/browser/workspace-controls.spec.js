@@ -229,7 +229,11 @@ for (const theme of ['dark', 'light']) {
     test(`${theme} workspace controls fit ${width}px with separate group and child surfaces`, async ({ page }) => {
       await page.setViewportSize({ width, height: 900 });
       const fixture = await workspace(page, theme, { extraTabs: [stopped()] });
+      if (width < 821) await page.locator('#ws-screen-more').click();
       await expect(page.locator('.ws-screen-rename')).toBeVisible();
+      const renameBox = await page.locator('.ws-screen-rename').boundingBox();
+      expect(renameBox.x).toBeGreaterThanOrEqual(0);
+      expect(renameBox.x + renameBox.width).toBeLessThanOrEqual(width + 1);
       await page.locator('.ws-screen-rename').click(); await rename(page, 'Daily');
       await expect(page.locator('#ws-screen-tabs [aria-selected="true"]')).toContainText('Daily');
       if (width < 821) {
@@ -246,7 +250,7 @@ for (const theme of ['dark', 'light']) {
       }));
       expect(colors.parent).not.toBe(colors.child);
       expect(colors.parent).not.toBe('rgba(0, 0, 0, 0)');
-      for (const selector of ['#ws-workspace-sort', '.ws-section-head', '#ws-screen-bar', '.ws-screen-rename']) {
+      for (const selector of ['#ws-workspace-sort', '.ws-section-head', '#ws-screen-bar']) {
         const box = await page.locator(selector).boundingBox();
         expect(box.x).toBeGreaterThanOrEqual(0);
         expect(box.x + box.width).toBeLessThanOrEqual(width + 1);
@@ -261,7 +265,11 @@ for (const theme of ['dark', 'light']) {
 test('mobile can select and reopen one stopped placeholder without starting it', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const fixture = await workspace(page, 'dark', { extraTabs: [stopped()] });
-  await picker(page); await check(page, 'demo01').uncheck(); await check(page, 'saved').check(); await apply(page);
+  await picker(page);
+  await expect(check(page, 'demo01')).toBeChecked();
+  await check(page, 'saved').check();
+  await expect(check(page, 'demo01')).not.toBeChecked();
+  await apply(page);
   expect(await ids(page)).toEqual(['saved']);
   await page.reload(); await page.waitForFunction(() => ccWorkspace?.ready);
   await expect(page.locator('.ws-offline-pane')).toHaveCount(1);

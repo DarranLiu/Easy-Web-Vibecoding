@@ -16,6 +16,7 @@
       document.documentElement.setAttribute("data-theme", t);
       var ui = new URLSearchParams(location.search).get("ui") || localStorage.getItem("cc_ui") || "bridge";
       document.documentElement.setAttribute("data-ui", ui === "legacy" ? "legacy" : "bridge");
+      document.documentElement.dataset.density = localStorage.getItem("cc_ui_density") === "comfortable" ? "comfortable" : "compact";
       document.documentElement.setAttribute("data-terminal-style", localStorage.getItem("cc_terminal_style") === "glass" ? "glass" : "graphite");
       document.querySelector('meta[name="theme-color"]').setAttribute("content", t === "dark" ? "#111417" : "#e8edf0");
     })();
@@ -26,18 +27,18 @@
   <link rel="icon" href="/app-icon.svg?v=1" type="image/svg+xml" />
   <link rel="manifest" href="/manifest.webmanifest?v=1" />
   <link rel="stylesheet" href="/vendor/xterm.min.css" />
-  <link rel="stylesheet" href="/style.css?v=137" />
-  <link rel="stylesheet" href="/permissions.css?v=137" />
-  <link rel="stylesheet" href="/recovery.css?v=137" />
-  <link rel="stylesheet" href="/glass.css?v=137" />
-  <link rel="stylesheet" href="/workspace.css?v=137" />
-  <link rel="stylesheet" href="/session-lookup.css?v=137" />
-  <link rel="stylesheet" href="/appearance.css?v=137" />
-  <link rel="stylesheet" href="/file-preview.css?v=137" />
-  <link rel="stylesheet" href="/workspace-design.css?v=137" />
-  <link rel="stylesheet" href="/workbench.css?v=137" />
-  <link rel="stylesheet" href="/harnesses.css?v=137" />
-  <link rel="stylesheet" href="/session-clone.css?v=137" />
+  <link rel="stylesheet" href="/style.css?v=139" />
+  <link rel="stylesheet" href="/permissions.css?v=139" />
+  <link rel="stylesheet" href="/recovery.css?v=139" />
+  <link rel="stylesheet" href="/glass.css?v=139" />
+  <link rel="stylesheet" href="/workspace.css?v=139" />
+  <link rel="stylesheet" href="/session-lookup.css?v=139" />
+  <link rel="stylesheet" href="/appearance.css?v=139" />
+  <link rel="stylesheet" href="/file-preview.css?v=139" />
+  <link rel="stylesheet" href="/workspace-design.css?v=139" />
+  <link rel="stylesheet" href="/workbench.css?v=139" />
+  <link rel="stylesheet" href="/harnesses.css?v=139" />
+  <link rel="stylesheet" href="/session-clone.css?v=139" />
 </head>
 <body>
   <div id="app">
@@ -135,9 +136,10 @@
       <section id="empty" class="empty">
         <div class="empty-inner">
           <div class="empty-mark" aria-hidden="true"><span class="app-mark"><i></i><i></i><i></i><i></i></span></div>
-          <h1>暂无活动终端</h1>
-          <p>Claude、Codex、Antigravity、OpenCode 与 Shell 会话</p>
-          <button id="empty-new" class="new-btn lg">＋ 新终端</button>
+          <h1>正在读取终端…</h1>
+          <p role="status"></p>
+          <button id="empty-retry" class="btn-sm" hidden>重新读取</button>
+          <button id="empty-new" class="new-btn lg" hidden>＋ 新终端</button>
         </div>
       </section>
 
@@ -174,6 +176,7 @@
           <button id="btn-interrupt" class="hdr-btn" title="中断当前程序（发送 Ctrl+C）" aria-label="中断当前程序" disabled>中断</button>
           <button id="btn-stop" class="hdr-btn danger">停止</button>
         </header>
+        <div id="compact-panes" role="group" aria-label="当前屏幕的窗格" hidden></div>
         <div id="panes" class="panes" data-n="1"></div>
       </section>
       <footer id="workspace-footer">
@@ -236,6 +239,10 @@
         <button id="dir-upload" class="btn-sm">⬆ 上传文件</button>
         <input id="dir-upload-input" type="file" multiple hidden />
       </div>
+      <details id="dir-transfers" hidden>
+        <summary role="status" aria-live="polite"></summary>
+        <ul></ul>
+      </details>
       <div id="dir-list" class="dir-list"></div>
       <div class="modal-foot">
         <div class="cur" id="dir-current"></div>
@@ -426,21 +433,21 @@
   <script src="/vendor/xterm.min.js"></script>
   <script src="/vendor/addon-fit.min.js"></script>
   <script src="/vendor/lucide.min.js?v=1.49.0"></script>
-  <script src="/app.js?v=137"></script>
+  <script src="/app.js?v=139"></script>
   <script src="/vendor/markdown-it.min.js?v=15.0.3"></script>
   <script src="/vendor/papaparse.min.js?v=5.7.0"></script>
   <script src="/vendor/purify.min.js?v=3.4.17"></script>
-  <script src="/file-preview.js?v=137"></script>
-  <script src="/recovery.js?v=137"></script>
-  <script src="/permissions.js?v=137"></script>
-  <script src="/updates.js?v=137"></script>
-  <script src="/appearance.js?v=137"></script>
-  <script src="/native-input.js?v=137"></script>
-  <script src="/unread.js?v=137"></script>
-  <script src="/workspace.js?v=137"></script>
-  <script src="/session-lookup.js?v=137"></script>
-  <script src="/harnesses.js?v=137"></script>
-  <script src="/session-clone.js?v=137"></script>
-  <script src="/workbench.js?v=137"></script>
+  <script src="/file-preview.js?v=139"></script>
+  <script src="/recovery.js?v=139"></script>
+  <script src="/permissions.js?v=139"></script>
+  <script src="/updates.js?v=139"></script>
+  <script src="/appearance.js?v=139"></script>
+  <script src="/native-input.js?v=139"></script>
+  <script src="/unread.js?v=139"></script>
+  <script src="/workspace.js?v=139"></script>
+  <script src="/session-lookup.js?v=139"></script>
+  <script src="/harnesses.js?v=139"></script>
+  <script src="/session-clone.js?v=139"></script>
+  <script src="/workbench.js?v=139"></script>
 </body>
 </html>

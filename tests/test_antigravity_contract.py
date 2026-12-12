@@ -1,4 +1,6 @@
 import asyncio
+from contextlib import contextmanager
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -235,6 +237,133 @@ class AntigravityContractTests(unittest.TestCase):
             sessions, "process", return_value={**proc, "comm": "agy"}
         ):
             self.assertIsNone(antigravity_sessions.discover(record))
+
+    def _presence_fixture(self):
+        ids = [str(uuid.uuid4()) for _ in range(4)]
+        root_id, other_id, sub_id, outside_id = ids
+        uri = self.workspace.resolve().as_uri()
+        _init_summary_db(self.agy_home / "conversation_summaries.db", [
+            (root_id, "Root", [uri], "", "2026-12-11T00:00:00Z"),
+            (other_id, "Other root", [uri], "", "2026-12-11T00:01:00Z"),
+            (sub_id, "Child", [uri], root_id, "2026-12-11T00:02:00Z"),
+            (outside_id, "Other workspace", [self.root.as_uri()], "", "2026-12-11T00:03:00Z"),
+        ])
+        (self.agy_home / "presence").mkdir()
+        (self.agy_home / "conversations").mkdir()
+        for cid in ids:
+            antigravity_sessions.state_path(self.agy_home, cid).write_bytes(b"session")
+        pid = os.getpid()
+        proc = sessions.process(pid)
+        record = {"agent": "antigravity", "pid": pid, "start": proc["start"],
+                  "boot": sessions.boot_id(), "home": str(self.agy_home),
+                  "cwd": str(self.workspace), "args": [], "run": "presence-run"}
+        for mock in (patch.object(sessions, "descendants", return_value=[pid]),
+                     patch.object(sessions, "process", return_value={**proc, "comm": "agy"})):
+            mock.start()
+            self.addCleanup(mock.stop)
+        return record, ids
+
+    @contextmanager
+    def _presence_lock(self, cid, lock=True):
+        path = self.agy_home / "presence" / (cid + ".lock")
+        with path.open("w+") as stream:
+            if lock:
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            yield path, stream
+
+    def test_presence_auto_binds_and_restart_preview_is_ready(self):
+        record, (cid, _, _, _) = self._presence_fixture()
+        sessions.save("presence01", record)
+        pane = {"id": "%1", "pid": record["pid"], "cwd": str(self.workspace)}
+        with self._presence_lock(cid), patch.object(restart, "_existing_pane", return_value=pane), patch.object(
+            restart, "_foreground", return_value={"pid": record["pid"], "start": record["start"], "comm": "antigravity"}
+        ), patch.object(restart, "_send") as send:
+            preview = restart.inspect("presence01", {"type": "antigravity"})
+            self.assertTrue(preview["ready"])
+            self.assertEqual(preview["sessionId"], cid)
+            self.assertNotIn("canBind", preview)
+            saved = sessions.load("presence01")
+            self.assertTrue(saved["identity_seen"])
+            self.assertEqual(saved["session_id"], cid)
+            self.assertEqual(sessions.load("presence01", suffix=".saved.json")["session_id"], cid)
+            self.assertEqual(restart.resume_arguments(saved)[-2:], ["--conversation", cid])
+            send.assert_not_called()
+
+    def test_presence_overrides_stale_logs_and_launch_arguments(self):
+        record, (cid, old, _, _) = self._presence_fixture()
+        log = self.agy_home / "log" / "cli.log"
+        log.parent.mkdir()
+        log.write_text(f"[PolicyGuardian] Created new Guardian for conversation {old}\n")
+        with self._presence_lock(cid), log.open():
+            found = antigravity_sessions.discover({**record, "args": ["--conversation", old]})
+            self.assertEqual(found["session_id"], cid)
+
+    def test_presence_multiple_roots_fail_closed(self):
+        record, (cid, other, _, _) = self._presence_fixture()
+        with self._presence_lock(cid), self._presence_lock(other):
+            found = antigravity_sessions.discover(record)
+            self.assertTrue(found["ambiguous"])
+            self.assertIsNone(found["session_id"])
+
+    def test_presence_excludes_children_in_separate_parent_table(self):
+        record, (cid, _, child, _) = self._presence_fixture()
+        with sqlite3.connect(self.agy_home / "conversation_summaries.db") as db:
+            db.execute("UPDATE conversation_summaries SET parent_conversation_id = ''")
+        with self._presence_lock(cid), self._presence_lock(child):
+            self.assertEqual(antigravity_sessions.discover(record)["session_id"], cid)
+
+    def test_presence_unlocked_or_unopened_files_are_not_identity(self):
+        record, (cid, _, _, _) = self._presence_fixture()
+        with self._presence_lock(cid, lock=False):
+            self.assertIsNone(antigravity_sessions.discover(record))
+        self.assertIsNone(antigravity_sessions.discover(record))
+
+    def test_presence_invalid_current_session_does_not_resume_old_argument(self):
+        record, (cid, old, _, outside) = self._presence_fixture()
+        for invalid in (outside, cid, str(uuid.uuid4())):
+            with self.subTest(invalid=invalid):
+                if invalid == cid:
+                    antigravity_sessions.state_path(self.agy_home, cid).unlink()
+                with self._presence_lock(invalid):
+                    found = antigravity_sessions.discover({**record, "args": ["--conversation", old]})
+                    self.assertIsNone(found["session_id"])
+
+    def test_presence_deleted_or_replaced_lock_is_rejected(self):
+        record, (cid, _, _, _) = self._presence_fixture()
+        with self._presence_lock(cid) as (path, _):
+            path.unlink()
+            self.assertIsNone(antigravity_sessions.discover(record))
+            path.touch()
+            self.assertIsNone(antigravity_sessions.discover(record))
+
+    def test_presence_wrong_lock_owner_shared_lock_and_symlink_rejected(self):
+        record, (cid, _, _, _) = self._presence_fixture()
+        with self._presence_lock(cid) as (path, stream):
+            descriptor = Path(f"/proc/{os.getpid()}/fd/{stream.fileno()}")
+            self.assertIsNone(antigravity_sessions._presence_id(descriptor, path, self.agy_home, os.getpid() + 1))
+            fcntl.flock(stream, fcntl.LOCK_SH)
+            self.assertIsNone(antigravity_sessions.discover(record))
+        path.unlink()
+        target = self.root / "outside.lock"
+        target.touch()
+        path.symlink_to(target)
+        with self._presence_lock(cid):
+            self.assertIsNone(antigravity_sessions.discover(record))
+
+    def test_presence_changed_process_is_rejected(self):
+        record, (cid, _, _, _) = self._presence_fixture()
+        with self._presence_lock(cid), patch.object(sessions, "same_process", side_effect=[True, False]):
+            self.assertIsNone(antigravity_sessions.discover(record)["session_id"])
+
+    def test_presence_switch_updates_saved_identity(self):
+        record, (cid, other, _, _) = self._presence_fixture()
+        sessions.save("presence01", record)
+        with self._presence_lock(cid):
+            first = antigravity_sessions.refresh("presence01", record)
+        with self._presence_lock(other):
+            second = antigravity_sessions.refresh("presence01", first)
+        self.assertEqual(second["session_id"], other)
+        self.assertEqual(sessions.load("presence01", suffix=".saved.json")["session_id"], other)
 
     def test_antigravity_workspace_uris_and_readonly_sqlite_verification(self):
         conv_id = str(uuid.uuid4())

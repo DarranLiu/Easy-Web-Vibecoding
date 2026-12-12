@@ -19,16 +19,22 @@ for (const theme of ['dark', 'light']) for (const width of [320, 390, 820, 1024,
     expect(await page.locator('body').evaluate(el => getComputedStyle(el).fontFamily)).toContain('-apple-system');
     if (width <= 820) {
       const title = await page.locator('#recent-toggle').boundingBox();
-      expect(title.width).toBeGreaterThan(160);
+      expect(title.width).toBeGreaterThanOrEqual(width - 256);
       const strip = await page.locator('#ws-screen-strip').boundingBox();
-      expect(strip.width).toBeGreaterThan(width - 24);
-      for (const id of ['btn-permissions', 'btn-files-m', 'btn-gpu-m', 'btn-versions-m', 'ws-mobile-deck', 'topbar-tools', 'ws-screen-add', 'ws-layout-save']) {
+      expect(strip.width).toBeGreaterThanOrEqual(width - 184);
+      expect((await page.locator('.pane-host').boundingBox()).y).toBeLessThan(200);
+      await expect(page.locator('#ws-screen-tools')).toBeHidden();
+      await page.locator('#ws-screen-more').click();
+      await expect(page.locator('#ws-screen-tools')).toBeVisible();
+      for (const id of ['btn-permissions', 'btn-files-m', 'btn-gpu-m', 'btn-versions-m', 'ws-mobile-deck', 'topbar-tools', 'ws-screen-add', 'ws-layout-save', 'ws-screen-more', 'ws-layout-user']) {
         const box = await page.locator('#' + id).boundingBox();
         expect(box.width, id).toBeGreaterThanOrEqual(44);
         expect(box.height, id).toBeGreaterThanOrEqual(44);
         expect(box.x, id).toBeGreaterThanOrEqual(0);
         expect(box.x + box.width, id).toBeLessThanOrEqual(width);
       }
+      await page.keyboard.press('Escape');
+      await expect(page.locator('#ws-screen-tools')).toBeHidden();
     }
     await page.screenshot({ path: `/tmp/webcc-v132-design-${theme}-${width}.png` });
     if (width <= 820) await page.locator('#hamburger').click();

@@ -654,6 +654,8 @@ class RestartOfflineTests(unittest.TestCase):
                 saved = artifacts.root() / ("fixture_" + agent) / agent
                 saved.parent.mkdir(mode=0o700)
                 shutil.copy2(self.root / agent, saved)
+                if agent == "opencode":
+                    (saved.parent / "slow-start").touch()
                 sessions.save(sid, {"armed": True, "boot": "simulated-previous-boot", "state": "watching",
                     "signature": continuity.signature(before), "artifact": {
                         "agent": agent, "path": str(saved), "identity": artifacts.identity(saved)}}, suffix=continuity.SUFFIX)
@@ -661,6 +663,7 @@ class RestartOfflineTests(unittest.TestCase):
                 self.wait(lambda: not sessions.same_process(before))
                 with patch.object(main.store, "list_tabs", return_value=[tab]), patch.object(main.store, "get_tab", return_value=tab), \
                         patch.object(config, agent.upper() + "_BIN", str(self.root / "missing-shared-install")), \
+                        patch.object(restart, "_send", wraps=restart._send) as send, \
                         patch.object(main, "safe_resolve", side_effect=lambda path: Path(path)):
                     continuity.enqueue(sid, continuity.signature(before))
                     continuity.run_next()
@@ -672,6 +675,7 @@ class RestartOfflineTests(unittest.TestCase):
                     self.assertNotEqual(after["run"], before["run"])
                     continuity.run_next()
                     self.assertEqual(sessions.load(sid)["run"], after["run"])
+                    self.assertEqual(sum(call.args[1:] == ("Enter",) for call in send.call_args_list), 1)
 
     def test_agent_started_in_shell_tab_restores_its_saved_dialog(self):
         tab = self.launch("codex")

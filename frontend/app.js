@@ -1,6 +1,7 @@
 "use strict";
 
-const mqMobile = window.matchMedia("(max-width: 820px)");
+// Keep a phone on the same saved profile when rotated into landscape.
+const mqMobile = window.matchMedia("(max-width: 820px), (pointer: coarse) and (max-width: 1023px) and (max-height: 540px)");
 const mqDark = window.matchMedia("(prefers-color-scheme: dark)");
 const state = { tabs: [], activeId: null };
 const restartRequests = new Map();
@@ -191,6 +192,22 @@ function clearLayerTimer(el) {
 function layerOpen(el) {
   return !!el && !el.classList.contains("hidden") && !el.classList.contains("is-closing");
 }
+function focusDialog(el) {
+  const search = !COARSE && el.querySelector("#ws-split-search");
+  const target = search || el.querySelector(".modal-box,.ui-dialog,[role=dialog]") || el;
+  if (!search && !target.hasAttribute("tabindex")) target.tabIndex = -1;
+  target.focus({ preventScroll: true });
+}
+const blockingSelector = ":is(.modal,.ui-dialog-backdrop,.login):not(.hidden):not(.is-closing)";
+function terminalObscured() {
+  return !!document.querySelector(blockingSelector);
+}
+document.addEventListener("focusin", event => {
+  if (event.target.closest?.(".xterm") && terminalObscured()) {
+    const modal = topModal();
+    if (modal && !modal.contains(event.target)) focusDialog(modal);
+  }
+}, true);
 function openLayer(el, restoreFocus) {
   if (!el) return;
   clearLayerTimer(el);
@@ -200,13 +217,17 @@ function openLayer(el, restoreFocus) {
   el.__ccLayerOrder = ++layerOrder;
   el.classList.remove("hidden", "is-closing");
   el.classList.add("is-opening");
+  if (el.matches(blockingSelector) && topModal() === el && !el.contains(document.activeElement)) {
+    resetCtrl();
+    focusDialog(el);
+  }
   const timer = setTimeout(() => {
     el.classList.remove("is-opening");
     layerTimers.delete(el);
   }, motionOff() ? 0 : 220);
   layerTimers.set(el, timer);
 }
-function closeLayer(el, after) {
+function closeLayer(el, after, restore = true) {
   if (!el || el.classList.contains("hidden")) { if (after) after(); return; }
   clearLayerTimer(el);
   const finish = () => {
@@ -216,13 +237,15 @@ function closeLayer(el, after) {
     const returnFocus = el.__ccReturnFocus;
     delete el.__ccReturnFocus;
     const upper = topModal();
-    if (returnFocus?.isConnected && (!upper || upper.contains(returnFocus)) &&
+    if (restore && returnFocus?.isConnected && (!upper || upper.contains(returnFocus)) &&
         (el.contains(document.activeElement) || document.activeElement === document.body)) {
       try { returnFocus.focus({ preventScroll: true }); } catch (e) {}
     }
     if (after) after();
   };
-  if (motionOff()) { finish(); return; }
+  // A dialog hand-off must not leave a 150 ms interval with neither
+  // dialog in charge of keyboard input.
+  if (!restore || motionOff()) { finish(); return; }
   el.classList.remove("is-opening");
   el.classList.add("is-closing");
   layerTimers.set(el, setTimeout(finish, 150));
@@ -247,7 +270,7 @@ function setButtonBusy(button, busy) {
 // Fluent-style tooltips for icon-only commands. Native titles are promoted on
 // first use so the tooltip can be positioned inside the viewport.
 const tooltip = document.getElementById("tooltip");
-const TOOLTIP_TARGETS = ".tb-btn,.hdr-btn,.icon-btn,.ws-icon,.mini,.icon-btn-sm,.group-rename,.group-del,.pane-x,.pane-swap,.pane-restart,.pane-clone,.quota-battery,.toolbar-btn[aria-label]";
+const TOOLTIP_TARGETS = ".tb-btn,.hdr-btn,.icon-btn,.ws-icon,.mini,.icon-btn-sm,.group-rename,.group-del,.pane-x,.pane-swap,.pane-expand,.pane-restart,.pane-clone,.quota-battery,.toolbar-btn[aria-label]";
 let tooltipTimer = null;
 let tooltipOwner = null;
 let keyboardNavigation = false;
@@ -398,6 +421,9 @@ const body = document.body;
 function setDrawer(open) {
   if (open) { closeRecentSessions(false); closeQuickCommands(false); }
   body.classList.toggle("drawer-open", open);
+  const sidebar = document.getElementById("sidebar");
+  if (!open && mqMobile.matches && sidebar.contains(document.activeElement)) document.getElementById("hamburger").focus();
+  sidebar.inert = mqMobile.matches && (!open || !body.classList.contains("deck-closed") && !!window.ccWorkspace);
   document.getElementById("hamburger").setAttribute("aria-expanded", String(open));
 }
 function closeDrawer() { setDrawer(false); }
@@ -405,22 +431,86 @@ document.getElementById("hamburger").onclick = () => setDrawer(!body.classList.c
 document.getElementById("scrim").onclick = closeDrawer;
 
 // ---- tab list (the "chats") ------------------------------------------------
-let tabsLoadSeq = 0;
+let tabsLoadSeq = 0, tabsRetry = null, tabsFailures = 0;
+function inventoryState(ok) {
+  const empty = document.getElementById("empty");
+  empty.querySelector("h1").textContent = ok ? "暂无活动终端" : "窗口列表暂时不可用";
+  empty.querySelector("p").textContent = ok ? "Claude、Codex、Antigravity、OpenCode 与 Shell 会话" : "将自动重试，已保存的布局保持不变";
+  document.getElementById("empty-new").hidden = !ok;
+  document.getElementById("empty-retry").hidden = ok;
+}
+document.getElementById("empty-retry").onclick = () => loadTabs();
+function acceptInventory(sessions) {
+  if (!Array.isArray(sessions) || sessions.some(t => typeof t?.id !== "string" || !t.id || typeof t.alive !== "boolean")) return false;
+  const byId = new Map(sessions.map(tab => [tab.id, tab]));
+  if (byId.size !== sessions.length) return false;
+  // Inventory snapshots can predate an attach. Reconcile once, before the
+  // workspace, split picker and automatic restore consume the same snapshot.
+  for (const p of panes) {
+    if (!p.tab || !p.term) continue;
+    const id = p.tab.id;
+    if (!byId.get(id)?.alive && (p.ws?.readyState === 1 || p.ws?.readyState === 0 || restartRequests.has(id))) {
+      byId.set(id, p.tab);
+    }
+  }
+  state.tabs = [...byId.values()];
+  for (const p of panes) {
+    const id = p.tab?.id || p.savedId;
+    if (!id || restartRequests.has(id)) continue;
+    const tab = byId.get(id);
+    if (window.ccWorkspace && !tab?.alive && (p.term || !!p.tab !== !!tab)) {
+      window.ccWorkspace.showOffline(p, id, tab);
+      if (active === p) {
+        const title = tab?.name || tab?.title || ("cc_" + id);
+        document.getElementById("term-title").textContent = title;
+        document.getElementById("term-path").textContent = tab?.cwd || "";
+        document.getElementById("topbar-title").textContent = title;
+        document.getElementById("footer-state").textContent = tab ? "已停止" : "暂不可用";
+        setTitlebar(title); updateQuickCommandState();
+      }
+    } else if (tab) {
+      const changed = p.tab?.name !== tab.name || p.tab?.title !== tab.title ||
+        p.tab?.cwd !== tab.cwd || p.tab?.resumeAgent !== tab.resumeAgent;
+      p.tab = tab;
+      if (changed) {
+        paneHeader(p);
+        if (active === p) {
+          const title = tab.name || tab.title || ("cc_" + id);
+          document.getElementById("term-title").textContent = title;
+          document.getElementById("term-path").textContent = tab.cwd || "";
+          document.getElementById("topbar-title").textContent = title;
+          setTitlebar(title);
+        }
+      }
+      refreshPaneState(p);
+    }
+  }
+  return true;
+}
 async function loadTabs() {
   const seq = ++tabsLoadSeq;
+  clearTimeout(tabsRetry);
+  const controller = new AbortController(), timeout = setTimeout(() => controller.abort(), 10000);
   let data;
-  try { data = await api("/api/sessions"); } catch (e) { return; }
-  if (seq !== tabsLoadSeq) return;
-  state.tabs = data.sessions || [];
+  try {
+    data = await api("/api/sessions", { signal: controller.signal }, 0);
+    if (seq !== tabsLoadSeq) return;
+    if (!acceptInventory(data?.sessions)) throw new Error("窗口清单无效");
+  } catch (e) {
+    if (seq !== tabsLoadSeq || tokenPromptOpen) return;
+    if (!state.sessionsLoaded || !panes.length) inventoryState(false);
+    else if (!tabsFailures) showToast("窗口列表同步失败，保留当前视图");
+    const delay = Math.min(30000, 1500 * 2 ** Math.min(tabsFailures++, 5));
+    tabsRetry = setTimeout(() => { if (!document.hidden && !tokenPromptOpen) loadTabs(); }, delay);
+    return;
+  } finally { clearTimeout(timeout); }
+  tabsFailures = 0;
+  inventoryState(true);
   state.sessionsLoaded = true;
   recentSessionIds = recentSessionIds.filter(id => state.tabs.some(tab => tab.id === id));
   persistRecentSessions();
   state.groups = data.groups || {};
   state.manualGroups = data.manualGroups || [];
-  for (const pane of panes) {
-    const tab = pane.tab && state.tabs.find(t => t.id === pane.tab.id);
-    if (tab) pane.tab = tab;
-  }
   renderTabs();
   updateRestartControls();
   maybeRestoreActiveTab();
@@ -438,7 +528,7 @@ function syncTerminalContinuity() {
   for (const pane of [...panes]) {
     const sid = pane.tab?.id || pane.savedId;
     const tab = state.tabs.find(item => item.id === sid);
-    if (!tab) continue;
+    if (!tab || restartRequests.has(sid) || (!tab.alive && pane.term)) continue;
     pane.tab = tab;
     if (tab.alive) {
       if (!pane.term) attachTerminal(tab, pane, { passive: true });
@@ -508,6 +598,10 @@ function typeLabel(ty, tab) {
     return tab?.harnessName || customHarnessOf(ty, tab)?.name || matched?.harnessName || "自定义";
   }
   return ty === "opencode" ? "OpenCode" : ty === "codex" ? "Codex" : ty === "antigravity" ? "Antigravity" : ty === "shell" ? "终端" : "Claude";
+}
+function matchesAgentName(name, agent, label) {
+  const title = name.trim().toLowerCase();
+  return title === label.trim().toLowerCase() || (agent === "claude" && title === "claude code");
 }
 function saveActiveId(id) {
   if (!id) return;
@@ -686,6 +780,10 @@ function groupBox(key, headHTML, items, headWire, emptyHint) {
 function renderTabs() {
   renderRecentSessions();
   const list = document.getElementById("chat-list");
+  if (window.ccWorkspace && document.documentElement.dataset.ui === "bridge") {
+    if (list.childElementCount) list.replaceChildren();
+    return;
+  }
   list.innerHTML = "";
   const query = document.getElementById("session-search").value.trim().toLowerCase();
   const tabs = (state.tabs || []).filter(t => !query || [t.name, t.id, t.cwd, typeLabel(t.type)].some(value => String(value || "").toLowerCase().includes(query))), manual = state.manualGroups || [];
@@ -879,7 +977,11 @@ document.getElementById("new-group").onclick = newManualGroup;
 document.getElementById("dir-mkdir").onclick = mkdirHere;
 document.getElementById("dir-touch").onclick = touchHere;
 document.getElementById("dir-upload").onclick = () => document.getElementById("dir-upload-input").click();
-document.getElementById("dir-upload-input").onchange = (ev) => { if (ev.target.files.length) uploadFiles(ev.target.files); ev.target.value = ""; };
+document.getElementById("dir-upload-input").onchange = (ev) => {
+  const files = Array.from(ev.target.files);
+  ev.target.value = "";
+  if (files.length) uploadFiles(files, dirCurrentPath);
+};
 document.getElementById("dir-search").oninput = () => { if (dirCurrentData) renderDirEntries(dirCurrentData); };
 
 async function loadDir(path) {
@@ -1010,20 +1112,53 @@ async function touchHere() {
   try { await api("/api/fs/touch", { method: "POST", body: JSON.stringify({ parent: dirCurrentPath, name }) }); loadDir(dirCurrentPath); }
   catch (e) { showToast("新建失败 · " + e.message); }
 }
-async function uploadFiles(files) {
-  if (!dirCurrentPath) { showToast("请先进入一个目录"); return; }
+async function uploadFiles(files, parent = dirCurrentPath) {
+  if (!parent) { showToast("请先进入一个目录"); return; }
+  const button = document.getElementById("dir-upload");
+  if (button.disabled) return;
+  const progress = document.getElementById("dir-transfers");
+  const label = progress.querySelector("summary"), list = progress.querySelector("ul");
+  progress.hidden = false;
+  progress.open = false;
+  list.replaceChildren();
+  const seq = dirLoadSeq;
+  setButtonBusy(button, true);
   let ok = 0;
-  for (const file of files) {
-    const fd = new FormData();
-    fd.append("parent", dirCurrentPath);
-    fd.append("file", file);
-    try {
-      const r = await fetch("/api/fs/upload", { method: "POST", body: fd, credentials: "same-origin" });
-      if (r.ok) ok++; else showToast("上传失败 · " + file.name);
-    } catch (e) { showToast("上传失败 · " + file.name); }
+  try {
+    for (const [index, file] of files.entries()) {
+      const row = document.createElement("li");
+      list.append(row);
+      label.textContent = "上传中 " + (index + 1) + "/" + files.length + " · " + parent;
+      let name = file.name;
+      for (;;) {
+        row.textContent = name + " · 上传中";
+        const fd = new FormData();
+        fd.append("parent", parent);
+        fd.append("file", file, name);
+        try {
+          const r = await fetch("/api/fs/upload", { method: "POST", body: fd, credentials: "same-origin" });
+          if (r.ok) { row.textContent = name + " · 已上传"; ok++; break; }
+          if (r.status === 409 && topModal()?.id === "dir-modal" && seq === dirLoadSeq) {
+            const renamed = await uiDialog({ title: "已有同名文件", message: parent + "/" + name,
+              input: true, defaultValue: name, cancelLabel: "跳过", okLabel: "另存为" });
+            if (renamed?.trim() && renamed.trim() !== name && !/[\\/]/.test(renamed)) {
+              name = renamed.trim(); continue;
+            }
+          }
+          if (r.status === 401) setTokenPrompt();
+          row.textContent = name + " · " + (r.status === 409 ? "已跳过，原文件未覆盖" : (await r.json().catch(() => ({}))).detail || "上传失败");
+        } catch (_) { row.textContent = name + " · 网络异常，请核对目录"; }
+        break;
+      }
+    }
+  } finally {
+    setButtonBusy(button, false);
+    const message = "已上传 " + ok + " 个文件" + (files.length === ok ? "" : "，未完成 " + (files.length - ok) + " 个");
+    label.textContent = message + " · " + parent;
+    progress.open = files.length !== ok;
+    showToast(message);
+    if (ok && parent === dirCurrentPath && seq === dirLoadSeq && layerOpen(document.getElementById("dir-modal"))) loadDir(parent);
   }
-  if (ok) showToast("已上传 " + ok + " 个文件");
-  loadDir(dirCurrentPath);
 }
 async function downloadEntry(e) {
   try {
@@ -1105,6 +1240,7 @@ function updateRestartControls() {
   renderAllCodexUsage();
   const supported = tab => isResumableTab(tab);
   for (const pane of panes) {
+    refreshPaneState(pane);
     const busy = !!(pane.tab && restartRequests.has(pane.tab.id));
     const cloneBtn = pane.el.querySelector(".pane-clone");
     if (cloneBtn) {
@@ -1124,7 +1260,7 @@ function updateRestartControls() {
     button.disabled = !supported(tab) || restartRequests.has(tab.id);
     button.setAttribute("aria-busy", String(!!(tab && restartRequests.has(tab.id))));
   }
-  document.getElementById("btn-stop").disabled = !tab || restartRequests.has(tab.id);
+  document.getElementById("btn-stop").disabled = !tab?.alive || restartRequests.has(tab.id);
   updateInterruptControl();
   updateQuickCommandState();
   window.ccPermissions?.sync();
@@ -1132,7 +1268,7 @@ function updateRestartControls() {
 }
 function updateInterruptControl() {
   const button = document.getElementById("btn-interrupt"), p = active;
-  if (button) button.disabled = interruptPending || !p?.term || !p.tab || p.dead || p.ws?.readyState !== 1 || restartRequests.has(p.tab.id);
+  if (button) button.disabled = interruptPending || ["locked", "shared_history"].includes(p?.inputState) || !p?.term || !p.tab || p.dead || p.ws?.readyState !== 1 || restartRequests.has(p.tab.id);
 }
 async function requestInterruptActive() {
   const p = active, term = p?.term, ws = p?.ws, gen = p?.gen, id = p?.tab?.id;
@@ -1275,6 +1411,7 @@ function loadTerminalFonts() {
       if (!p.term) return;
       p.term.options.fontFamily = TERMINAL_FONT_FAMILY;
       try { p.term.clearTextureAtlas(); } catch (e) {}
+      p._lastFit = null;
       refit(p);
     });
   }).catch(() => {});
@@ -1298,6 +1435,14 @@ const AUX_KEYS = [
   { l: "*", s: "*", extra: true }, { l: "&", s: "&", extra: true }, { l: "$", s: "$", extra: true }, { l: "_", s: "_", extra: true },
 ];
 let ctrlArmed = false;
+let ctrlOwner = null;
+function resetCtrl() {
+  if (!ctrlArmed) return;
+  ctrlArmed = false;
+  ctrlOwner = null;
+  updateCtrlCap();
+}
+window.addEventListener("blur", resetCtrl);
 function ctrlByte(ch) {
   const u = ch.toLowerCase().charCodeAt(0);
   if (u >= 97 && u <= 122) return String.fromCharCode(u - 96);
@@ -1309,15 +1454,23 @@ function updateCtrlCap() { const c = document.getElementById("cap-ctrl"); if (c)
 let _dropWarn = 0;
 function sendInputTo(pane, data) {
   const ws = pane && pane.ws;
-  if (ws && ws.readyState === 1) { ws.send(JSON.stringify({ type: "input", data })); window.ccWorkspace?.interacted(pane.tab?.id); return; }
+  if (pane?.inputState === "locked" || restartRequests.get(pane?.tab?.id) === "restarting") {
+    showToast("终端维护中，输入未发送"); return false;
+  }
+  if (pane?.inputState === "shared_history") {
+    showToast("请先返回实时终端，输入未发送"); return false;
+  }
+  if (ws && ws.readyState === 1) { ws.send(JSON.stringify({ type: "input", data })); window.ccWorkspace?.interacted(pane.tab?.id); return true; }
   // Never swallow keystrokes silently — that reads as "this pane is frozen".
   const now = Date.now();
   if (now - _dropWarn > 2500) { _dropWarn = now; showToast("这一格还没连上,输入未送出"); }
 }
 function sendInput(data) { sendInputTo(active, data); }
+let explicitFilePaste = null;
 function deliverTo(pane, data) {
+  if (terminalObscured() && explicitFilePaste !== pane) return;
+  if (ctrlArmed && (pane !== active || (ctrlOwner && (ctrlOwner.pane !== pane || ctrlOwner.gen !== pane.gen)))) resetCtrl();
   if (data === "\x03" || (ctrlArmed && (data === "c" || data === "C"))) { copyTerminalSelection(pane); return; }
-  if (pane && pane.tab && restartRequests.get(pane.tab.id) === "restarting") return;
   if (ctrlArmed && data.length === 1) { data = ctrlByte(data); ctrlArmed = false; updateCtrlCap(); }
   sendInputTo(pane, data);
 }
@@ -1350,7 +1503,11 @@ function buildAux() {
     b.addEventListener("click", () => {
       if (k.commands) { toggleQuickCommands(); return; }
       if (!active || !active.term) return;
-      if (k.ctrl) { ctrlArmed = !ctrlArmed; updateCtrlCap(); active.term.focus(); return; }
+      if (k.ctrl) {
+        ctrlArmed = !ctrlArmed;
+        ctrlOwner = ctrlArmed ? { pane: active, gen: active.gen } : null;
+        updateCtrlCap(); active.term.focus(); return;
+      }
       let data = k.s;
       if (/^\x1b\[[ABCD]$/.test(data) && active.term.modes.applicationCursorKeysMode) data = "\x1bO" + data.slice(-1);
       deliver(data); active.term.focus();
@@ -1513,7 +1670,41 @@ function effectivePaneDir() {
   const box = document.getElementById("panes");
   const w = (box && box.clientWidth) || window.innerWidth || 1000;
   const colsIfRow = panes.length >= 2 ? 2 : 1;
-  return window.innerWidth >= 1024 && w / colsIfRow >= 240 ? "row" : "col";
+  const short = box && box.clientHeight + compactStrip.offsetHeight < panes.length * 195;
+  return (window.innerWidth >= 1024 || short) && w / colsIfRow >= 240 ? "row" : "col";
+}
+// A transient view for small desktop windows. Never overwrite saved ratios,
+// direction, maximized pane or terminal instances just because an inspector opens.
+const compactStrip = document.getElementById("compact-panes");
+let compactPanes = false;
+function updateCompactPanes(box) {
+  const n = panes.length;
+  const columns = box.dataset.eff === "row" && n > 1 ? 2 : 1;
+  const height = box.clientHeight + compactStrip.offsetHeight;
+  const minRows = 7, line = Math.max(16, (active?.term?.options.fontSize || 12) * 1.65);
+  compactPanes = !!(window.ccWorkspace && !mqMobile.matches && !maximizedPane && n > 1 && active &&
+    height && box.clientWidth && (height < Math.ceil(n / columns) * (52 + minRows * line) ||
+      box.clientWidth < columns * 215));
+  compactStrip.hidden = !compactPanes;
+  box.classList.toggle("compact-panes", compactPanes);
+  if (compactPanes) renderCompactPanes();
+}
+function renderCompactPanes() {
+  if (!compactPanes) return;
+  while (compactStrip.childElementCount > panes.length) compactStrip.lastElementChild.remove();
+  panes.forEach((pane, i) => {
+    let el = compactStrip.children[i];
+    if (!el) {
+      el = document.createElement("button");
+      el.type = "button";
+      el.onclick = () => focusPane(panes[i]);
+      compactStrip.append(el);
+    }
+    const label = (i + 1) + " · " + pane.el.querySelector(".pane-name").textContent;
+    if (el.textContent !== label) el.title = el.textContent = label;
+    el.setAttribute("aria-pressed", String(pane === active));
+    el.classList.toggle("has-unread", pane.el.classList.contains("ws-unread-pane"));
+  });
 }
 function updateDirBtn() {
   const b = document.getElementById("btn-dir");
@@ -1527,7 +1718,10 @@ function updateDirBtn() {
 }
 function applyPaneDir() {
   const box = document.getElementById("panes");
-  if (box) box.setAttribute("data-eff", effectivePaneDir());
+  if (box) {
+    box.setAttribute("data-eff", effectivePaneDir());
+    updateCompactPanes(box);
+  }
   updateDirBtn();
   applyGridTemplate();
   requestAnimationFrame(renderGutters);
@@ -1546,7 +1740,7 @@ let gridFr = (function () {
 })();
 function saveGridFr() { try { localStorage.setItem("cc_pane_fr", JSON.stringify(gridFr)); } catch (e) {} window.ccWorkspace?.layoutChanged(); }
 function gridShape() {
-  if (maximizedPane) return { cols: 1, rows: 1 };
+  if (maximizedPane || compactPanes) return { cols: 1, rows: 1 };
   const n = Math.max(1, panes.length);
   const eff = (document.getElementById("panes") || {}).getAttribute
     ? document.getElementById("panes").getAttribute("data-eff") : "row";
@@ -1571,7 +1765,7 @@ function applyGridTemplate() {
   // Divider nodes can precede panes after reconciliation or a swap. Place cells
   // by their model order, never by their child index in the mixed DOM container.
   panes.forEach((pane, index) => {
-    if (maximizedPane) pane.el.style.gridArea = "1 / 1 / 2 / 2";
+    if (maximizedPane || compactPanes) pane.el.style.gridArea = "1 / 1 / 2 / 2";
     else if (sh.cols === 2 && panes.length === 3) {
       pane.el.style.gridArea = ["1 / 1 / 3 / 2", "1 / 2 / 2 / 3", "2 / 2 / 3 / 3"][index];
     } else {
@@ -1584,7 +1778,7 @@ function renderGutters() {
   const box = document.getElementById("panes");
   if (!box) return;
   const existing = new Map(Array.from(box.querySelectorAll(".gutter")).map((g) => [g.dataset.divider, g]));
-  if (panes.length < 2 || maximizedPane) { existing.forEach((g) => g.remove()); return; }
+  if (panes.length < 2 || maximizedPane || compactPanes) { existing.forEach((g) => g.remove()); return; }
   // Preserve nodes across refits so pointer capture and double-click survive.
   function gutter(axis, idx) {
     const key = axis + idx;
@@ -1683,6 +1877,8 @@ function cyclePaneDir() {
 }
 function layoutPanes() {
   const box = document.getElementById("panes");
+  const mobilePane = window.ccWorkspace && mqMobile.matches && panes.length === 1;
+  if (!mobilePane) document.body.classList.remove("ws-reading");
   box.setAttribute("data-n", String(Math.max(1, panes.length)));
   box.setAttribute("data-maximized", String(!!maximizedPane));
   applyPaneDir();
@@ -1690,10 +1886,11 @@ function layoutPanes() {
   panes.forEach((p) => {
     p.el.classList.toggle("maximized", p === maximizedPane);
     const button = p.el.querySelector(".pane-expand");
-    button.title = p === maximizedPane ? "恢复分屏" : "放大此窗";
+    const expanded = mobilePane ? document.body.classList.contains("ws-reading") : p === maximizedPane;
+    button.title = mobilePane ? (expanded ? "退出专注视图" : "专注视图") : (expanded ? "恢复分屏" : "放大此窗");
     button.setAttribute("aria-label", button.title);
-    button.setAttribute("aria-pressed", String(p === maximizedPane));
-    setCommandIcon(button, p === maximizedPane ? "Minimize2" : "Maximize2");
+    button.setAttribute("aria-pressed", String(expanded));
+    setCommandIcon(button, expanded ? "Minimize2" : "Maximize2");
   });
   for (const id of ["btn-split", "header-split"]) document.getElementById(id).disabled = !window.ccWorkspace && panes.length >= MAX_PANES;
   setTimeout(refitAll, 60);
@@ -1723,6 +1920,33 @@ const workspaceResizeObserver = typeof ResizeObserver === "function" ? new Resiz
 }) : null;
 if (workspaceResizeObserver) workspaceResizeObserver.observe(workspaceGrid);
 
+const staleUpdates = new Set();
+function refreshPaneState(p) {
+  const bar = p.el.querySelector(".pane-state");
+  if (!bar) return;
+  const sid = p.tab?.id;
+  const stale = staleUpdates.has(sid);
+  const busy = p.inputState === "locked" || restartRequests.get(sid) === "restarting";
+  const history = ["history", "shared_history"].includes(p.inputState);
+  const status = !sid || !p.term ? "" : stale ? "恢复状态待核实 · 只读" : busy ? "重启维护中 · 只读" :
+    p.connectionState === "reconnecting" ? "连接中断，正在重连" :
+    history ? (p.inputState === "shared_history" ? "共享历史 · 输入未发送" : "浏览历史") : "";
+  bar.hidden = !status;
+  if (status) {
+    const label = bar.querySelector("span"), action = bar.querySelector("button");
+    if (label.textContent !== status) label.textContent = status;
+    action.hidden = !stale && (busy || !history);
+    const command = stale ? "重新核对" : "返回实时";
+    if (action.textContent !== command) action.textContent = command;
+  }
+  if (p === active && p.tab) {
+    const connected = p.connectionState === "connected";
+    const phase = p.tab.activity?.phase;
+    document.getElementById("footer-state").textContent = status ||
+      (connected ? ({ working: "处理中", needs_attention: "等待确认", error: "异常", completed: "已完成" }[phase] || "已连接")
+        : p.tab.alive ? "连接中" : "已停止");
+  }
+}
 function setStatus(klass, text, pane) {
   const p = pane || active;
   if (p?.tab && restartRequests.get(p.tab.id) === "restarting") { klass = "reconnecting"; text = "重启中"; }
@@ -1733,7 +1957,7 @@ function setStatus(klass, text, pane) {
     const pd = p.el.querySelector(".pane-bar .status-dot");
     if (pd) pd.className = "status-dot " + (klass === "connected" ? "green" : klass === "closed" ? "grey" : klass === "reconnecting" ? "yellow" : "blue");
   }
-  if (p) window.ccNativeInput?.update(p);
+  if (p) { refreshPaneState(p); window.ccNativeInput?.update(p); }
   updateInterruptControl();
   if (p && p !== active) return;             // background pane: don't touch global header
   updateQuickCommandState();
@@ -1742,7 +1966,6 @@ function setStatus(klass, text, pane) {
   const dot = document.getElementById("term-dot");
   dot.className = "status-dot " + (klass === "connected" ? "green" : klass === "closed" ? "grey" : klass === "reconnecting" ? "yellow" : "blue");
   document.getElementById("topbar-status").textContent = active ? text : "";
-  document.getElementById("footer-state").textContent = klass === "connected" ? "RUNNING TASK" : klass.toUpperCase();
 }
 function refit(pane) {
   const p = pane || active;
@@ -1755,15 +1978,15 @@ function refit(pane) {
   if (!r || r.width < 40 || r.height < 40) return;
   try {
     const term = p.term, cols = term.cols, rows = term.rows;
-    const metrics = [r.width, r.height, devicePixelRatio, term.options.fontSize, term.options.fontFamily,
-      term.options.lineHeight, term.options.letterSpacing].join("|");
+    // FitAddon compares measured content and cell sizes before resizing.
+    // An unchanged outer rectangle doesn't imply unchanged padding or glyphs.
     p.fit.fit();
     sendResize(p);
     // Keep the iOS resize repaint, not a full refresh on every layout check.
-    if (term.rows > 0 && (p._lastFit?.term !== term || p._lastFit.metrics !== metrics || cols !== term.cols || rows !== term.rows)) {
+    if (term.rows > 0 && (p._lastFit !== term || cols !== term.cols || rows !== term.rows)) {
       term.refresh(0, term.rows - 1);
     }
-    p._lastFit = { term, metrics };
+    p._lastFit = term;
   } catch (e) {}
 }
 function sendResize(pane) {
@@ -1781,9 +2004,11 @@ function paneHeader(p) {
   const agent = p.tab ? (p.tab.resumeAgent || p.tab.type || "shell") : "empty";
   p.el.dataset.agent = agent;
   const nm = p.el.querySelector(".pane-name");
-  if (nm) { nm.textContent = disp; nm.title = p.tab ? ("cc_" + p.tab.id + " · " + (p.tab.cwd || "")) : ""; }
+  if (nm) { nm.textContent = disp; nm.title = p.tab ? (disp + " · cc_" + p.tab.id + " · " + (p.tab.cwd || "")) : ""; }
   const badge = p.el.querySelector(".pane-agent");
   if (badge) { badge.textContent = p.tab ? typeLabel(agent, p.tab) : ""; badge.hidden = !p.tab; }
+  if (badge) badge.classList.toggle("same-title", matchesAgentName(disp, agent, badge.textContent));
+  renderCompactPanes();
 }
 
 // One account-wide limit in the toolbar, only for the focused Codex pane. The backend
@@ -1900,11 +2125,13 @@ function focusPane(p, focusTerminal = true) {
     if (p && focusTerminal) try { p.term && p.term.focus(); } catch (e) {}
     return;
   }
+  resetCtrl();
   active = p;
   updateRestartControls();
   updateQuickCommandState();
   if (maximizedPane && maximizedPane !== p) { maximizedPane = p; layoutPanes(); }
   panes.forEach((x) => x.el.classList.toggle("focused", x === active));
+  if (compactPanes) { renderCompactPanes(); scheduleWorkspaceFit(); }
   renderAllCodexUsage();
   scheduleCodexUsageRefresh();
   if (p.tab && p.tab.type === "codex") refreshCodexUsage(false);
@@ -1929,6 +2156,13 @@ function focusPane(p, focusTerminal = true) {
 }
 
 function togglePaneMaximized(p) {
+  if (window.ccWorkspace && mqMobile.matches && panes.length === 1) {
+    // A phone already shows one pane. Give the space back to its terminal
+    // without writing a temporary reading preference into the shared layout.
+    document.body.classList.toggle("ws-reading");
+    layoutPanes();
+    return;
+  }
   maximizedPane = maximizedPane === p ? null : p;
   focusPane(p, false);
   layoutPanes();
@@ -1966,6 +2200,7 @@ function makePane() {
     '<button class="pane-restart hidden" title="重启并恢复原会话" aria-label="重启并恢复原会话"></button>' +
     '<button class="pane-swap" title="与下一格交换位置">⇄</button>' +
     '<button class="pane-x" title="关闭此分屏（后台继续运行）" aria-label="关闭此分屏">✕</button></div>' +
+    '<div class="pane-state" role="status" hidden><span></span><button type="button" hidden></button></div>' +
     '<div class="pane-host"></div>';
   setCommandIcon(el.querySelector(".pane-expand"), "Maximize2");
   setCommandIcon(el.querySelector(".pane-clone"), "CopyPlus");
@@ -1973,6 +2208,14 @@ function makePane() {
   setCommandIcon(el.querySelector(".pane-swap"), "ArrowLeftRight");
   setCommandIcon(el.querySelector(".pane-x"), "X");
   const p = { el, host: el.querySelector(".pane-host"), term: null, fit: null, ws: null, tab: null, dead: false, closedByUser: false, gen: 0, _reconnectTimer: null, _disposeWheel: null, _disposeIme: null };
+  el.querySelector(".pane-state button").onclick = e => {
+    e.stopPropagation();
+    if (staleUpdates.has(p.tab?.id)) window.recheckVersionJobs?.();
+    else if (p.ws?.readyState === 1 && ["history", "shared_history"].includes(p.inputState)) {
+      p.ws.send(JSON.stringify({ type: "return_live" }));
+      if (!COARSE) p.term?.focus();
+    }
+  };
   el.querySelector(".pane-expand").onclick = e => { e.stopPropagation(); togglePaneMaximized(p); };
   el.querySelector(".pane-clone").onclick = e => { e.stopPropagation(); if (p.tab?.id) window.ccClone?.open(p.tab.id); };
   el.querySelector(".pane-clone").addEventListener("mousedown", e => e.stopPropagation());
@@ -1985,9 +2228,14 @@ function makePane() {
     const i = panes.indexOf(p);
     swapPanes(i, (i + 1) % panes.length);   // cyclic: last swaps with first
   };
-  const focus = () => focusPane(p);
-  el.addEventListener("mousedown", focus);
-  el.addEventListener("touchstart", () => focusPane(p, false), { passive: true });
+  // A toolbar tap also synthesizes mousedown. Focusing xterm here would
+  // summon the mobile keyboard even when just expanding or closing a view.
+  el.addEventListener("mousedown", e => {
+    if (!e.target.closest("button")) focusPane(p);
+  });
+  el.addEventListener("touchstart", e => {
+    if (!e.target.closest("button")) focusPane(p, false);
+  }, { passive: true });
 
   // drag the title bar onto another cell to swap the two
   const bar = el.querySelector(".pane-bar");
@@ -2032,6 +2280,15 @@ function showPaneEmpty(p) {
   if (ph) ph.onclick = () => { focusPane(p, false); window.ccWorkspace ? window.ccWorkspace.openSplitPicker() : openDirModal(); };
 }
 function teardownPane(p, keepEl) {
+  if (!keepEl) document.body.classList.remove("ws-reading");
+  if (p === active) resetCtrl();
+  p._disposeContextMenu?.();
+  p._historyListener?.dispose();
+  p._historyListener = null;
+  clearInterval(p._inputCheck);
+  p.inputState = null;
+  p._lastFit = null;
+  p.el.querySelector(".pane-state").hidden = true;
   window.ccNativeInput?.detach(p);
   window.ccAppearance?.detach(p);
   if (!keepEl && maximizedPane === p) maximizedPane = null;
@@ -2077,7 +2334,7 @@ function splitPane() {
   updateRestartControls();
   layoutPanes(); savePaneLayout();
   showToast("已新增分屏 · 从左侧选一个终端,或点空格新建");
-  if (mqMobile.matches) body.classList.add("drawer-open");
+  if (mqMobile.matches) setDrawer(true);
 }
 // Actual on-screen height of one terminal row. Everything that converts a
 // scroll gesture into "how many lines" has to use this — a fixed pixels-per-line
@@ -2129,14 +2386,15 @@ function noteMouseEcho(pane, bytes) {
 function appWantsMouse(term, pane) {
   // Because we run over `tmux attach`, tmux itself holds the outer terminal on
   // the alternate screen, so xterm's buffer type is ALWAYS "alternate" and can't
-  // tell claude from codex. The reliable signal is whether the inner app enabled
-  // mouse reporting (tmux passes it through): claude does, codex/plain-shell don't.
+  // identify the inner program. Only normalize a reporting app's wheel when
+  // the server also observed a fullscreen Codex in the foreground.
   let m = "none";
   try { m = (term.modes && term.modes.mouseTrackingMode) || "none"; } catch (e) { return false; }
   if (m === "none") {
     if (pane) pane.mouseEcho = false;      // mode reset ⇒ a future TUI gets a clean slate
     return false;
   }
+  if (m === "any" && pane?.tab?.codexWheel) return false;
   // A TUI that died without sending ?1000l leaves reporting on, and the wheel
   // then goes to whatever took its place — usually a shell, which echoes our
   // escape bytes and papers the whole screen with them. Once caught, scroll
@@ -2174,7 +2432,11 @@ function attachTerminalWheelHandler(term, host, pane) {
       remainder += delta;
       const lines = Math.trunc(remainder);
       remainder -= lines;
-      if (lines) ws.send(JSON.stringify({ type: "scroll", lines, row: wheelRow(ev, term) }));
+      if (lines) {
+        const frame = { type: "scroll", lines, row: wheelRow(ev, term) };
+        if ((pane || active)?.tab?.codexWheel && term.modes?.mouseTrackingMode === "any") frame.codexWheel = true;
+        ws.send(JSON.stringify(frame));
+      }
     }
     if (ev && ev.preventDefault) ev.preventDefault();
     if (ev && ev.stopPropagation) ev.stopPropagation();
@@ -2438,13 +2700,17 @@ function attachTerminal(tab, pane, { passive = false } = {}) {
   const disposeTouchScroll = attachTouchScroll(term, host, p);
   // Right-click copies the selection. With no selection we stay out of the way
   // and let the browser's own menu appear.
-  host.addEventListener("contextmenu", (ev) => {
+  const onContextMenu = (ev) => {
     const hit = currentSelection();
     if (!hit) return;                      // nothing selected: leave the native menu alone
     ev.preventDefault();
     copyText(hit.text).then((ok) => showToast(ok ? "已复制选中内容 (" + hit.text.length + " 字)" : "复制失败,浏览器拒绝了剪贴板访问"));
-  });
+  };
+  host.addEventListener("contextmenu", onContextMenu);
+  p._disposeContextMenu = () => host.removeEventListener("contextmenu", onContextMenu);
+  if (window.ccUnread) p._historyListener = term.onScroll(() => window.ccUnread.checkBottom(p));
   term.attachCustomKeyEventHandler((ev) => {
+    if (terminalObscured()) return false;
     // Candidate navigation and confirmation belong to the IME, not the TUI.
     // Keep 229 available to xterm's mobile textarea-diff fallback.
     if ((ev.isComposing || term._core?._compositionHelper?.isComposing) && ev.keyCode !== 229) return false;
@@ -2482,20 +2748,33 @@ function attachTerminal(tab, pane, { passive = false } = {}) {
     clearConnectTimer();
     clearTimeout(self._reconnectTimer); self._reconnectTimer = null;
     const previous = self.ws;
+    clearInterval(self._inputCheck);
+    self.inputState = null;
     self.ws = null;
     try { previous?.close(); } catch (e) {}
     setStatus("connecting", "连接中", self);
     const pending = () => !stale() && !self.dead && !self.closedByUser && connection === attempt;
     const open = () => {
       if (!pending()) return;
-      const ws = new WebSocket(wsUrl("/ws/term/" + tab.id));
+      const ws = new WebSocket(wsUrl("/ws/term/" + tab.id + "?flow=1&state=1"));
       ws.binaryType = "arraybuffer";
       self.ws = ws;
       let failed = false;
       const current = () => pending() && self.ws === ws;
+      let acknowledged = 0, ackTimer = null;
+      const flushAck = () => {
+        clearTimeout(ackTimer); ackTimer = null;
+        if (!current() || failed || ws.readyState !== 1) { acknowledged = 0; return; }
+        if (acknowledged) {
+          const bytes = acknowledged; acknowledged = 0;
+          try { ws.send(JSON.stringify({ type: "ack", bytes })); } catch (_) { retry(); }
+        }
+      };
       const retry = () => {
         if (!current() || failed) return;
         failed = true;
+        clearInterval(self._inputCheck);
+        clearTimeout(ackTimer); ackTimer = null; acknowledged = 0;
         clearConnectTimer();
         setStatus("reconnecting", "重连中…", self);
         self._reconnectTimer = setTimeout(() => {
@@ -2512,11 +2791,37 @@ function attachTerminal(tab, pane, { passive = false } = {}) {
       };
       ws.onmessage = (e) => {
         if (!current() || failed) return;
+        if (typeof e.data === "string") {
+          let msg;
+          try { msg = JSON.parse(e.data); } catch (_) { return; }
+          if (msg?.type !== "input_state" || !["ready","locked","history","shared_history"].includes(msg.state)) return;
+          clearInterval(self._inputCheck);
+          self.inputState = msg.state;
+          updateInterruptControl();
+          refreshPaneState(self);
+          if (msg.state === "locked") {
+            if (self === active) showToast("终端暂时只读，请核对未发送的输入");
+            self._inputCheck = setInterval(() => {
+              if (current() && ws.readyState === 1 && !document.hidden) ws.send(JSON.stringify({ type: "input_status" }));
+            }, 2000);
+          }
+          return;
+        }
         const bytes = new Uint8Array(e.data);
         if (self.echoProbeUntil) noteMouseEcho(self, bytes);
-        term.write(bytes);
+        // A received WebSocket frame is not yet parsed terminal output. Return
+        // byte credit only from xterm's callback, scoped to this connection.
+        term.write(bytes, () => {
+          if (!current() || failed || ws.readyState !== 1 || !bytes.byteLength) return;
+          acknowledged += bytes.byteLength;
+          if (acknowledged >= 65536) flushAck();
+          else if (ackTimer === null) ackTimer = setTimeout(flushAck, 16);
+        });
       };
-      ws.onclose = retry;
+      ws.onclose = event => {
+        if (current() && event?.code === 1013) showToast("终端输入积压，连接正在重建；请检查未发送的内容");
+        retry();
+      };
       ws.onerror = () => { if (current()) { retry(); try { ws.close(); } catch (e) {} } };
       connectTimer = setTimeout(() => {
         if (current() && ws.readyState === 0) { retry(); try { ws.close(); } catch (e) {} }
@@ -2559,7 +2864,8 @@ let terminalHiddenAt = document.hidden ? Date.now() : null;
 let terminalBlurredAt = null;
 let terminalClockAt = Date.now();
 let terminalNeedsReconnect = false;
-function resumeTerminalViews(force = false) {
+let lastWakeCheck = -Infinity;
+function resumeTerminalViews(force = false, visibleAgain = false) {
   terminalNeedsReconnect = terminalNeedsReconnect || force;
   if (document.hidden) return;
   const now = Date.now();
@@ -2574,11 +2880,16 @@ function resumeTerminalViews(force = false) {
       p.term.refresh(0, p.term.rows - 1);
     }
   });
-  if (suspended || panes.some(p => !p.term)) loadTabs();
+  // One wake can fire visibilitychange, pageshow and focus in a burst.
+  // Only coalesce those reads; explicit refreshes and saves are separate.
+  if ((visibleAgain || suspended || panes.some(p => !p.term)) && performance.now() - lastWakeCheck > 400) {
+    lastWakeCheck = performance.now();
+    loadTabs();
+  }
 }
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) terminalHiddenAt = Date.now();
-  else resumeTerminalViews();
+  else { resumeTerminalViews(false, true); heartbeat(); }
 });
 window.addEventListener("pageshow", ev => { if (ev.persisted) resumeTerminalViews(true); });
 window.addEventListener("online", () => resumeTerminalViews(true));
@@ -2691,7 +3002,7 @@ document.getElementById("btn-sidebar").onclick = toggleSidebar;
 applySidebarState();
 // Also covers browsers without ResizeObserver and viewport breakpoint changes.
 window.addEventListener("resize", () => scheduleWorkspaceFit(true));
-mqMobile.addEventListener("change", (e) => { if (!e.matches) closeDrawer(); });
+mqMobile.addEventListener("change", closeDrawer);
 updateDirBtn();
 
 // ---- send image into the terminal ------------------------------------------
@@ -2703,12 +3014,12 @@ updateDirBtn();
 function imageFilesFrom(list) {
   return Array.from(list || []).filter((f) => f && f.type && f.type.indexOf("image/") === 0);
 }
-async function uploadOneImage(file, cwd) {
+async function uploadOneImage(file, cwd, signal) {
   const fd = new FormData();
   fd.append("cwd", cwd);
   fd.append("file", file, file.name || "image.png");
   const headers = getToken() ? { Authorization: "Bearer " + getToken() } : {};
-  const r = await fetch("/api/term/image", { method: "POST", body: fd, headers, credentials: "same-origin" });
+  const r = await fetch("/api/term/image", { method: "POST", body: fd, headers, signal, credentials: "same-origin" });
   if (r.status === 401) { setTokenPrompt(); throw new Error("需要有效 Token"); }
   if (!r.ok) { let m = r.statusText; try { m = (await r.json()).detail || m; } catch (e) {} throw new Error(m); }
   return (await r.json()).path;
@@ -2717,27 +3028,38 @@ async function uploadOneImage(file, cwd) {
 // --- image modal (pick / paste / drag) ---
 let imgStaged = []; // [{ file, url }]
 let imgTarget = null;
+function cancelImageUpload() {
+  imgTarget?.controller?.abort();
+  imgTarget = null;
+  setButtonBusy(document.getElementById("img-send"), false);
+}
 function openImgModal(target) {
   if (!active || !active.tab) { showToast("请先打开一个终端"); return; }
   const pane = target && target.pane ? target.pane : active;
-  imgTarget = { pane, gen: pane.gen };
+  cancelImageUpload();
+  imgTarget = { pane, gen: pane.gen, id: pane.tab?.id };
   imgStaged.forEach((s) => { try { URL.revokeObjectURL(s.url); } catch (e) {} });
   imgStaged = [];
   renderImgStaged();
   openLayer(document.getElementById("img-modal"), true);
-  setTimeout(() => { try { document.getElementById("img-drop").focus(); } catch (e) {} }, 30);
+  setTimeout(() => { if (topModal()?.id === "img-modal") document.getElementById("img-drop").focus(); }, 30);
 }
 function closeImgModal(returnToTerminal) {
+  // The path belongs to the captured target, but typing follows the current pane.
+  const term = returnToTerminal === true && !COARSE && !active?.dead && active?.term;
+  cancelImageUpload();
   const modal = document.getElementById("img-modal");
-  if (returnToTerminal === true) modal.__ccReturnFocus = active && active.term ? active.term.textarea : null;
+  if (COARSE || returnToTerminal === true) modal.__ccReturnFocus = null;
   closeLayer(modal, () => {
     imgStaged.forEach((s) => { try { URL.revokeObjectURL(s.url); } catch (e) {} });
     imgStaged = [];
     renderImgStaged();
   });
+  if (term && !topModal()) term.focus();
 }
 function imgModalOpen() { return layerOpen(document.getElementById("img-modal")); }
 function addStagedImages(files) {
+  if (imgTarget?.controller) return;
   const imgs = imageFilesFrom(files);
   if (!imgs.length) { if (files && files.length) showToast("请选择图片文件"); return; }
   imgs.forEach((f) => imgStaged.push({ file: f, url: URL.createObjectURL(f) }));
@@ -2751,6 +3073,7 @@ function renderImgStaged() {
     d.className = "img-thumb";
     d.innerHTML = '<img src="' + s.url + '" alt="" /><button class="rm" title="移除">✕</button>';
     d.querySelector(".rm").onclick = () => {
+      if (imgTarget?.controller) return;
       try { URL.revokeObjectURL(s.url); } catch (e) {}
       imgStaged.splice(i, 1); renderImgStaged();
     };
@@ -2764,30 +3087,41 @@ function renderImgStaged() {
 async function sendStagedImages() {
   const target = imgTarget;
   const pane = target && target.pane;
-  if (!imgStaged.length) return;
+  if (!imgStaged.length || target?.controller) return;
   if (!pane || !pane.tab || pane.gen !== target.gen || !pane.term) {
-    showToast("原终端已关闭,请选择终端后重新添加图片"); closeImgModal(); return;
+    showToast("原终端已关闭,请选择终端后重新添加图片"); closeImgModal(true); return;
   }
   if (!pane.ws || pane.ws.readyState !== 1) { showToast("终端未连接,图片已保留"); return; }
   const cwd = pane.tab.cwd || "";
   if (!cwd) { showToast("此终端没有工作目录,无法存图"); return; }
   const btn = document.getElementById("img-send");
+  const socket = pane.ws;
+  const controller = target.controller = new AbortController();
+  const current = () => imgTarget === target && !controller.signal.aborted && imgModalOpen();
   setButtonBusy(btn, true);
   document.getElementById("img-hint").textContent = "上传中…";
-  const paths = [];
-  for (const s of imgStaged) {
-    try { paths.push(await uploadOneImage(s.file, cwd)); }
-    catch (e) { showToast("有图片上传失败 · " + e.message); }
+  try {
+    for (const s of imgStaged) {
+      if (!s.path) s.path = await uploadOneImage(s.file, cwd, controller.signal);
+      if (!current()) return;
+    }
+    if (pane.gen !== target.gen || pane.tab?.id !== target.id || !pane.term || pane.dead) {
+      showToast("图片已上传，原终端已关闭，未插入路径"); closeImgModal(true); return;
+    }
+    if (pane.ws !== socket || socket.readyState !== 1) {
+      showToast("终端已断线，未插入图片路径"); throw new Error("请确认连接后再插入");
+    }
+    if (topModal()?.id !== "img-modal") throw new Error("请再次确认插入图片路径");
+    if (!sendInputTo(pane, imgStaged.map(s => quoteReferencePath(s.path)).join(" ") + " ")) {
+      throw new Error("终端不可输入，图片路径未插入");
+    }
+    showToast("已插入 " + imgStaged.length + " 张图片路径");
+    closeImgModal(true);
+  } catch (error) {
+    if (current()) document.getElementById("img-hint").textContent = error.message || "图片上传失败";
+  } finally {
+    if (current()) { target.controller = null; setButtonBusy(btn, false); }
   }
-  if (paths.length && pane.gen === target.gen && pane.term) {
-    const text = paths.join(" ") + " ";
-    if (!pane.ws || pane.ws.readyState !== 1) { showToast("图片已上传,终端已断线,未插入路径"); }
-    else { sendInputTo(pane, text); showToast("已插入 " + paths.length + " 张图片路径"); }
-  } else if (paths.length) {
-    showToast("图片已上传,原终端已关闭,未插入路径");
-  }
-  setButtonBusy(btn, false);
-  closeImgModal(true);
 }
 
 // wiring: toolbar button opens the modal
@@ -2832,6 +3166,9 @@ let referenceFiles = [], referenceTarget = null, referenceBusy = false, referenc
 const referenceModal = document.getElementById("reference-modal");
 const referenceInput = document.getElementById("reference-input");
 const referencePick = document.getElementById("reference-pick");
+function quoteReferencePath(path) {
+  return /^[A-Za-z0-9_@%+=:,./-]+$/.test(path) ? path : "'" + path.replace(/'/g, "'\\''") + "'";
+}
 if (referenceModal && referenceInput && referencePick && document.getElementById("btn-reference")) {
 function referenceTargetValid(target) {
   const pane = target?.pane;
@@ -2839,9 +3176,6 @@ function referenceTargetValid(target) {
     pane.tab?.id === target.id && !pane.dead && !pane.closedByUser && restartRequests.get(target.id) !== "restarting");
 }
 function referencePaths() { return referenceFiles.filter(item => item.path).map(item => item.path); }
-function quoteReferencePath(path) {
-  return /^[A-Za-z0-9_@%+=:,./-]+$/.test(path) ? path : "'" + path.replace(/'/g, "'\\''") + "'";
-}
 function renderReferences() {
   const list = document.getElementById("reference-list");
   list.replaceChildren();
@@ -2885,13 +3219,15 @@ function openReferenceModal(pane = active) {
   referencePick.focus({ preventScroll: true });
   return true;
 }
-function closeReferenceModal() {
+function closeReferenceModal(returnToTerminal) {
+  const term = returnToTerminal === true && !COARSE && referenceTargetValid(referenceTarget) && active?.term;
   if (referenceBusy) {
     referenceEpoch++; referenceAbort?.abort(); referenceAbort = null; referenceBusy = false;
     showToast("上传已取消，已完成的文件仍保存在缓存目录");
   }
-  if (COARSE) referenceModal.__ccReturnFocus = null;
+  if (COARSE || term) referenceModal.__ccReturnFocus = null;
   closeLayer(referenceModal, () => { referenceFiles = []; referenceTarget = null; renderReferences(); });
+  if (term && !topModal()) term.focus();
 }
 async function uploadReference(file, signal) {
   const headers = { "Content-Type": "application/octet-stream", "X-File-Name": encodeURIComponent(file.name || "attachment") };
@@ -2924,11 +3260,18 @@ async function sendReferences() {
     if (!referenceTargetValid(target) || pane.ws !== socket || socket.readyState !== 1) {
       referenceMessage = "原终端或连接已变化，文件已保存，可复制路径"; return;
     }
-    try { pane.term.paste(" " + referencePaths().map(quoteReferencePath).join(" ") + " "); }
+    if (topModal() !== referenceModal || pane.inputState === "locked" || pane.inputState === "shared_history") {
+      referenceMessage = "文件已保存，请确认终端状态后再插入"; return;
+    }
+    try {
+      explicitFilePaste = pane;
+      pane.term.paste(" " + referencePaths().map(quoteReferencePath).join(" ") + " ");
+    }
     catch (_) { referenceMessage = "文件已保存，路径未插入，可复制路径"; return; }
+    finally { explicitFilePaste = null; }
     showToast("已插入 " + referenceFiles.length + " 个文件路径，未发送消息");
     referenceBusy = false; referenceAbort = null;
-    closeReferenceModal();
+    closeReferenceModal(true);
   } finally {
     if (epoch === referenceEpoch) { referenceBusy = false; referenceAbort = null; renderReferences(); }
   }
@@ -3160,7 +3503,6 @@ document.getElementById("refresh").onclick = async () => {
   try { await loadTabs(); }
   finally { setButtonBusy(button, false); }
 };
-document.addEventListener("visibilitychange", () => { if (!document.hidden) { loadTabs(); heartbeat(); } });
 
 // ---- boot ------------------------------------------------------------------
 async function ensureCookieSession() {
